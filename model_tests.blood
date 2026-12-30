@@ -1,0 +1,109 @@
+/// Model, config and utility tests.
+namespace bloodshot.model_tests
+
+test "mode and format indices are stable" {
+    assert bloodshot.model.CaptureMode.Region.ix() == 0u64
+    assert bloodshot.model.CaptureMode.FullScreen.ix() == 1u64
+    assert bloodshot.model.CaptureMode.RepeatLast.ix() == 2u64
+    assert bloodshot.model.CaptureMode.from_ix(2u64) is .RepeatLast
+    assert bloodshot.model.CaptureMode.from_ix(9u64) is .Region
+    assert bloodshot.model.ImageFormat.Png.ix() == 0u64
+    assert bloodshot.model.ImageFormat.Jpeg.ix() == 1u64
+    assert bloodshot.model.ImageFormat.Webp.ix() == 2u64
+    assert bloodshot.model.ImageFormat.from_ix(2u64) is .Webp
+    assert bloodshot.model.ImageFormat.ext(.Jpeg) == "jpg"
+    assert bloodshot.model.ImageFormat.label(.Webp) == "WebP"
+}
+
+test "config sanitizes bounds and persists through JSON" {
+    let raw = bloodshot.model.Config {
+        hotkey: "   "
+        quality: 500u64
+        last_selection: bloodshot.model.LastSelection { x: 5, y: 6, w: 70, h: 80 }
+    }
+    let clean = bloodshot.config.sanitize(raw)
+    assert clean.hotkey == "Ctrl+Alt+S"
+    assert clean.quality == 100u64
+    assert bloodshot.model.LastSelection.valid(clean.last_selection)
+    let json = std.json.encode(clean)
+    let back = std.json.decode<bloodshot.model.Config>(json) ?? bloodshot.model.Config {}
+    assert back.hotkey == "Ctrl+Alt+S"
+    assert back.quality == 100u64
+    assert back.last_selection.w == 70
+    let zero_q = bloodshot.config.sanitize(bloodshot.model.Config { quality: 0u64 })
+    assert zero_q.quality == 1u64
+    let bad = bloodshot.model.LastSelection { x: 0, y: 0, w: 0, h: 50 }
+    assert !bloodshot.model.LastSelection.valid(bad)
+}
+
+test "config save and load round-trip in memory" {
+    provide { std.sys.MemFs } {
+        let cfg = bloodshot.model.Config {
+            hotkey: "Ctrl+Shift+F9"
+            mode: .RepeatLast
+            save_dir: "/tmp/shots"
+            format: .Jpeg
+            quality: 73u64
+            last_selection: bloodshot.model.LastSelection { x: 1, y: 2, w: 30, h: 40 }
+            last_path: "/tmp/shots/a.jpg"
+        }
+        assert bloodshot.config.save("/cfg", cfg)
+        assert std.sys.Fs.exists(bloodshot.config.path("/cfg")) catch { _ => false }
+        let loaded = bloodshot.config.try_load("/cfg")
+        let .Some(back) = loaded else {
+            assert false
+            return
+        }
+        assert back.hotkey == "Ctrl+Shift+F9"
+        assert back.mode is .RepeatLast
+        assert back.save_dir == "/tmp/shots"
+        assert back.format is .Jpeg
+        assert back.quality == 73u64
+        assert back.last_selection.w == 30
+        assert back.last_path == "/tmp/shots/a.jpg"
+        assert bloodshot.config.try_load("/missing") is .None
+    }
+}
+
+test "util formatting and path helpers" {
+    assert bloodshot.util.format_bytes(0u64) == "0 B"
+    assert bloodshot.util.format_bytes(1536u64) == "1.5 KB"
+    assert bloodshot.util.clamp_quality(0u64) == 1u64
+    assert bloodshot.util.clamp_quality(1000u64) == 100u64
+    assert bloodshot.util.basename("/a/b/c.png") == "c.png"
+    assert bloodshot.util.basename("/a/b/") == "b"
+    assert bloodshot.util.basename("") == ""
+    assert bloodshot.util.tail_path("short", 20u64) == "short"
+    assert bloodshot.util.tail_path("/very/long/path/to/some/file.png", 12u64).starts_with("...")
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Env.Test.unset("BLOODSHOT_HOME")
+        std.sys.Env.Test.unset("XDG_CONFIG_HOME")
+        std.sys.Env.Test.unset("XDG_RUNTIME_DIR")
+        assert bloodshot.util.resolve_save_dir("") == "/home/tester/Pictures/BloodShot"
+        assert bloodshot.util.resolve_save_dir("/tmp/out/../shots") == "/tmp/shots"
+        let home = bloodshot.util.home_dir()
+        let expanded = bloodshot.util.resolve_save_dir("~/Pictures/Test")
+        assert expanded == std.path.join(home, "Pictures/Test")
+        assert bloodshot.util.config_dir() == "/home/tester/.config/bloodshot"
+        std.sys.Env.Test.set("BLOODSHOT_HOME", "/tmp/bs-home")
+        assert bloodshot.util.config_dir() == "/tmp/bs-home"
+        assert bloodshot.util.data_dir() == "/tmp/bs-home/data"
+        assert bloodshot.util.runtime_dir() == "/tmp/bs-home/data/run"
+    }
+}
+
+test "hotkey formatting from modifiers and keys" {
+    let ctrl_alt = ui.Mods { cmd: true, opt: true }
+    assert bloodshot.ui_app.hotkey_from_key(ctrl_alt, ui.KeyIn.Char { ch: 115u32 }) is .Some("Ctrl+Alt+S")
+    let plain = ui.Mods {}
+    assert bloodshot.ui_app.hotkey_from_key(plain, ui.KeyIn.Char { ch: 115u32 }) is .None
+    assert bloodshot.ui_app.hotkey_from_key(plain, ui.KeyIn.F { n: 5u8 }) is .Some("F5")
+    let all = ui.Mods { cmd: true, shift: true, opt: true, ctrl: true }
+    assert bloodshot.ui_app.hotkey_from_key(all, ui.KeyIn.Char { ch: 49u32 }) is .Some("Ctrl+Alt+Shift+Super+1")
+    assert bloodshot.ui_app.hotkey_from_key(ui.Mods { cmd: true }, ui.KeyIn.Space) is .Some("Ctrl+Space")
+    assert bloodshot.ui_app.hotkey_from_key(ctrl_alt, ui.KeyIn.Escape) is .None
+    assert bloodshot.ui_app.format_from_path("/tmp/a.jpg") is .Jpeg
+    assert bloodshot.ui_app.format_from_path("/tmp/a.WEBP") is .Webp
+    assert bloodshot.ui_app.format_from_path("/tmp/a.png") is .Png
+}

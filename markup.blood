@@ -1,0 +1,259 @@
+/// Markup tools, vector operations and their export script.
+namespace bloodshot.markup
+
+@derive(Copy, Eq, Show)
+pub struct Rgba {
+    pub r: u8 = 255
+    pub g: u8 = 255
+    pub b: u8 = 255
+    pub a: u8 = 255
+}
+
+pub fn Rgba.srgb(r: u8, g: u8, b: u8) -> bloodshot.markup.Rgba {
+    bloodshot.markup.Rgba { r, g, b, a: 255u8 }
+}
+
+pub fn Rgba.with_alpha(c: bloodshot.markup.Rgba, a: u8) -> bloodshot.markup.Rgba {
+    bloodshot.markup.Rgba { r: c.r, g: c.g, b: c.b, a }
+}
+
+pub fn Rgba.hex(c: bloodshot.markup.Rgba) -> str {
+    let out = "#"
+    out.push(std.enc.hex_str([c.r, c.g, c.b]))
+    out
+}
+
+/// Parse `#RRGGBB` (the leading `#` optional). Returns `.None` for malformed input.
+pub fn parse_hex(s: str) -> Option<bloodshot.markup.Rgba> {
+    let raw = s.trim()
+    let t = if (raw.starts_with("#")) { raw[1..raw.len()].clone() } else { raw.clone() }
+    if (t.len() != 6u64 && t.len() != 8u64) {
+        return .None
+    }
+    let bytes = std.enc.hex_decode_vec(t) catch { _ => return .None }
+    if (bytes.len() < 3u64) {
+        return .None
+    }
+    let a: u8 = if (bytes.len() >= 4u64) { bytes[3u64] } else { 255u8 }
+    .Some(bloodshot.markup.Rgba { r: bytes[0u64], g: bytes[1u64], b: bytes[2u64], a })
+}
+
+@derive(Copy, Eq, Show)
+pub enum Tool {
+    Pen
+    Line
+    Arrow
+    Rect
+    Ellipse
+    Highlighter
+    Text
+}
+
+pub fn Tool.ix(t: Tool) -> u64 {
+    match t {
+        .Pen => 0u64
+        .Line => 1u64
+        .Arrow => 2u64
+        .Rect => 3u64
+        .Ellipse => 4u64
+        .Highlighter => 5u64
+        .Text => 6u64
+    }
+}
+
+pub fn Tool.from_ix(ix: u64) -> Tool {
+    match ix {
+        0u64 => Tool.Pen
+        1u64 => Tool.Line
+        2u64 => Tool.Arrow
+        3u64 => Tool.Rect
+        4u64 => Tool.Ellipse
+        5u64 => Tool.Highlighter
+        _ => Tool.Text
+    }
+}
+
+pub fn Tool.label(t: Tool) -> str {
+    match t {
+        .Pen => "Pen"
+        .Line => "Line"
+        .Arrow => "Arrow"
+        .Rect => "Rect"
+        .Ellipse => "Ellipse"
+        .Highlighter => "Marker"
+        .Text => "Text"
+    }
+}
+
+pub fn Tool.is_text(t: Tool) -> bool {
+    match t {
+        .Text => true
+        _ => false
+    }
+}
+
+pub fn Tool.script_kind(t: Tool) -> u64 {
+    match t {
+        .Pen => 0u64
+        .Line => 1u64
+        .Arrow => 2u64
+        .Rect => 3u64
+        .Ellipse => 4u64
+        .Highlighter => 5u64
+        .Text => 6u64
+    }
+}
+
+/// One annotation. Coordinates, widths and font sizes are in image pixels.
+pub struct Op {
+    pub kind: Tool = Tool.Line
+    pub x1: f32 = 0.0
+    pub y1: f32 = 0.0
+    pub x2: f32 = 0.0
+    pub y2: f32 = 0.0
+    /// Flat x,y pairs for a freehand stroke.
+    pub points: Vec<f32> = []
+    pub color: bloodshot.markup.Rgba = bloodshot.markup.Rgba {}
+    pub width: f32 = 4.0
+    pub text: str = ""
+    pub font: u8 = 0u8
+    pub size: f32 = 24.0
+}
+
+pub const COLOR_COUNT: u64 = 8u64
+
+pub fn palette() -> [bloodshot.markup.Rgba; 8] {
+    [
+        bloodshot.markup.Rgba.srgb(229u8, 72u8, 77u8),   // Blood red
+        bloodshot.markup.Rgba.srgb(242u8, 243u8, 247u8), // White
+        bloodshot.markup.Rgba.srgb(20u8, 20u8, 24u8),    // Ink black
+        bloodshot.markup.Rgba.srgb(245u8, 165u8, 36u8),  // Amber
+        bloodshot.markup.Rgba.srgb(70u8, 167u8, 88u8),   // Green
+        bloodshot.markup.Rgba.srgb(76u8, 154u8, 255u8),  // Blue
+        bloodshot.markup.Rgba.srgb(255u8, 122u8, 182u8), // Pink
+        bloodshot.markup.Rgba.srgb(57u8, 208u8, 216u8),  // Cyan
+    ]
+}
+
+pub fn palette_color(ix: u64) -> bloodshot.markup.Rgba {
+    let p = bloodshot.markup.palette()
+    let i = if (ix < COLOR_COUNT) { ix } else { 0u64 }
+    p[i]
+}
+
+pub const FONT_COUNT: u64 = 4u64
+
+pub fn font_label(ix: u64) -> str {
+    match ix {
+        0u64 => "Blood Mono"
+        1u64 => "Sans"
+        2u64 => "Serif"
+        _ => "Mono"
+    }
+}
+
+/// UI font face for markup font index (registered in main).
+pub fn font_face(ix: u64) -> u8 {
+    match ix {
+        0u64 => ui.FACE_USER
+        1u64 => ui.FACE_USER + 1u8
+        2u64 => ui.FACE_USER + 2u8
+        _ => ui.FACE_USER + 3u8
+    }
+}
+
+fn push_int(mut s: str, v: i64) {
+    if (v < 0) {
+        s.push("-")
+        std.text.push_u64(mut s, (0i64 - v).to_u64())
+    } else {
+        std.text.push_u64(mut s, v.to_u64())
+    }
+}
+
+fn num_i(v: f32) -> i64 {
+    std.f32.round(v).to_i64()
+}
+
+/// Serialize the annotation list into the line protocol consumed by `bloodshot_host_render_markup`.
+pub fn encode_script(ops: [bloodshot.markup.Op]) -> str {
+    let out = ""
+    for op in ops {
+        if (op.kind is .Text) {
+            if (op.text.is_empty()) {
+                continue
+            }
+            out.push("TEXT")
+            out.push("|")
+            push_int(mut out, num_i(op.x1))
+            out.push("|")
+            push_int(mut out, num_i(op.y1))
+            out.push("|")
+            let sz = if (op.size < 1.0) { 1 } else { num_i(op.size) }
+            push_int(mut out, sz)
+            out.push("|${op.color.r}|${op.color.g}|${op.color.b}|${op.color.a}|${op.font}|")
+            out.push(std.enc.hex_str(std.bytes.of_str(op.text)))
+            out.push("\n")
+        } else if (op.kind is .Pen || op.kind is .Highlighter) {
+            if (op.points.len() < 4u64) {
+                continue
+            }
+            out.push("STROKE|${op.color.r}|${op.color.g}|${op.color.b}|${op.color.a}|")
+            let w = if (op.width < 1.0) { 1 } else { num_i(op.width) }
+            push_int(mut out, w)
+            out.push("|${bloodshot.markup.Tool.script_kind(op.kind)}")
+            let i = 0u64
+            while (i + 1u64 < op.points.len()) {
+                out.push("|")
+                push_int(mut out, num_i(op.points[i]))
+                out.push("|")
+                push_int(mut out, num_i(op.points[i + 1u64]))
+                i += 2u64
+            }
+            out.push("\n")
+        } else {
+            out.push("STROKE|${op.color.r}|${op.color.g}|${op.color.b}|${op.color.a}|")
+            let w = if (op.width < 1.0) { 1 } else { num_i(op.width) }
+            push_int(mut out, w)
+            out.push("|${bloodshot.markup.Tool.script_kind(op.kind)}|")
+            push_int(mut out, num_i(op.x1))
+            out.push("|")
+            push_int(mut out, num_i(op.y1))
+            out.push("|")
+            push_int(mut out, num_i(op.x2))
+            out.push("|")
+            push_int(mut out, num_i(op.y2))
+            out.push("\n")
+        }
+    }
+    out
+}
+
+/// Append a point to a freehand op, skipping samples closer than `min_dist` image pixels.
+pub fn Op.push_point(mut op: bloodshot.markup.Op, x: f32, y: f32, min_dist: f32) {
+    let n = op.points.len()
+    if (n >= 2u64) {
+        let px = op.points[n - 2u64]
+        let py = op.points[n - 1u64]
+        let dx = x - px
+        let dy = y - py
+        if (dx * dx + dy * dy < min_dist * min_dist) {
+            return
+        }
+    }
+    op.points.push(x)
+    op.points.push(y)
+}
+
+/// True when an op is too small to keep after a drag gesture.
+pub fn Op.is_trivial(op: bloodshot.markup.Op) -> bool {
+    match op.kind {
+        .Pen | .Highlighter => op.points.len() < 4u64,
+        .Text => op.text.trim().is_empty(),
+        _ => {
+            let dx = op.x2 - op.x1
+            let dy = op.y2 - op.y1
+            dx * dx + dy * dy < 16.0
+        }
+    }
+}

@@ -1,0 +1,40 @@
+/// Native Linux host services implemented in host/shot_host.c.
+namespace bloodshot
+
+pub extern service Host {
+    fn acquire_instance(runtime_dir: [u8], action: [u8]) -> u64 = "bloodshot_host_acquire_instance"
+    fn quit_requested() -> u64 = "bloodshot_host_quit_requested"
+    fn init(host: u64) -> u64 = "bloodshot_host_init"
+    fn shutdown() -> () = "bloodshot_host_shutdown"
+    fn configure(hotkey: [u8], mode: u64, runtime_dir: [u8], save_dir: [u8], last_x: i64, last_y: i64, last_w: i64, last_h: i64) -> () = "bloodshot_host_configure"
+    fn poll_event() -> u64 = "bloodshot_host_poll_event"
+    fn event_x() -> i64 = "bloodshot_host_event_x"
+    fn event_y() -> i64 = "bloodshot_host_event_y"
+    fn event_w() -> i64 = "bloodshot_host_event_w"
+    fn event_h() -> i64 = "bloodshot_host_event_h"
+    fn event_done() -> () = "bloodshot_host_event_done"
+    fn request_capture(mode: u64) -> u64 = "bloodshot_host_request_capture"
+    fn upload_image(image: u64, rgba: [u8], w: u64, h: u64) -> u64 = "bloodshot_host_ui_image"
+    fn release_image(image: u64) -> u64 = "bloodshot_host_ui_image_release"
+    fn show(activate: u64) -> () = "bloodshot_host_show"
+    fn hide() -> () = "bloodshot_host_hide"
+    fn open_folder(path: [u8]) -> () = "bloodshot_host_open_folder"
+    fn autostart_set(enabled: u64) -> u64 = "bloodshot_host_autostart_set"
+    fn autostart_enabled() -> u64 = "bloodshot_host_autostart_enabled"
+    fn render_markup(base_raw: [u8], out_raw: [u8], script: [u8], font: [u8]) -> u64 = "bloodshot_host_render_markup"
+}
+
+/// Host event kinds returned by `Host.poll_event`.
+pub const EV_NONE: u64 = 0u64
+pub const EV_CAPTURE_REGION: u64 = 1u64
+pub const EV_CAPTURE_FULL: u64 = 2u64
+pub const EV_CAPTURE_REPEAT: u64 = 3u64
+pub const EV_SHOW_SETTINGS: u64 = 4u64
+pub const EV_SHOW_LAST: u64 = 5u64
+pub const EV_SHOW_VIEWER: u64 = 6u64
+pub const EV_CAPTURE_FAILED: u64 = 7u64
+pub const EV_CAPTURE_CANCELLED: u64 = 8u64
+
+pub const MODE_REGION: u64 = 0u64
+pub const MODE_FULL: u64 = 1u64
+pub const MODE_REPEAT: u64 = 2u64

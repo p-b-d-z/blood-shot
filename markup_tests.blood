@@ -1,0 +1,97 @@
+/// Pure markup, geometry and export-script tests.
+namespace bloodshot.markup_tests
+
+test "tool indices round-trip and labels stay stable" {
+    let tools: [bloodshot.markup.Tool; 7] = [
+        .Pen, .Line, .Arrow, .Rect, .Ellipse, .Highlighter, .Text,
+    ]
+    for t in tools {
+        assert bloodshot.markup.Tool.from_ix(bloodshot.markup.Tool.ix(t)) == t
+    }
+    assert bloodshot.markup.Tool.label(.Highlighter) == "Marker"
+    assert bloodshot.markup.Tool.is_text(.Text)
+    assert !bloodshot.markup.Tool.is_text(.Line)
+    assert bloodshot.markup.Tool.script_kind(.Arrow) == 2u64
+}
+
+test "palette is eight distinct colors and hex round-trips" {
+    let p = bloodshot.markup.palette()
+    assert p.len() == 8u64
+    assert bloodshot.markup.palette_color(0u64).r == 229u8
+    assert bloodshot.markup.palette_color(99u64) == p[0u64]
+    let c = bloodshot.markup.Rgba.srgb(18u8, 52u8, 86u8)
+    assert c.hex() == "#123456"
+    let parsed = bloodshot.markup.parse_hex("#123456")
+    if (parsed is .Some(v)) {
+        assert v.r == 18u8 && v.g == 52u8 && v.b == 86u8 && v.a == 255u8
+    } else {
+        assert false
+    }
+    assert bloodshot.markup.parse_hex("nope") is .None
+    assert bloodshot.markup.parse_hex("#12345") is .None
+    let with_a = bloodshot.markup.parse_hex("12345680")
+    if (with_a is .Some(va)) {
+        assert va.a == 128u8
+    } else {
+        assert false
+    }
+}
+
+test "encode script emits stroke lines and hex text" {
+    let ops: Vec<bloodshot.markup.Op> = []
+    ops.push(bloodshot.markup.Op {
+        kind: .Line
+        x1: 1.2
+        y1: 2.6
+        x2: 10.0
+        y2: 20.0
+        color: bloodshot.markup.Rgba.srgb(255u8, 0u8, 128u8)
+        width: 5.0
+    })
+    let pen = bloodshot.markup.Op {
+        kind: .Pen
+        color: bloodshot.markup.Rgba.srgb(0u8, 255u8, 0u8)
+        width: 3.0
+    }
+    pen.points.push(0.0)
+    pen.points.push(0.0)
+    pen.points.push(4.0)
+    pen.points.push(4.0)
+    pen.points.push(9.0)
+    pen.points.push(9.0)
+    ops.push(pen)
+    ops.push(bloodshot.markup.Op {
+        kind: .Text
+        x1: 7.0
+        y1: 8.0
+        color: bloodshot.markup.Rgba.srgb(255u8, 255u8, 255u8)
+        size: 32.0
+        text: "Hi!"
+        font: 1u8
+    })
+    ops.push(bloodshot.markup.Op { kind: .Text, x1: 1.0, y1: 1.0, text: "" })
+    let s = bloodshot.markup.encode_script(ops)
+    let lines = s.split("\n")
+    assert lines.len() >= 4u64
+    assert lines[0u64] == "STROKE|255|0|128|255|5|1|1|3|10|20"
+    assert lines[1u64] == "STROKE|0|255|0|255|3|0|0|0|4|4|9|9"
+    assert lines[2u64] == "TEXT|7|8|32|255|255|255|255|1|486921"
+    // empty text is skipped
+    assert !s.contains("TEXT|1|1|")
+}
+
+test "push_point samples and trivial-op checks" {
+    let pen = bloodshot.markup.Op { kind: .Pen }
+    bloodshot.markup.Op.push_point(mut pen, 0.0, 0.0, 3.0)
+    bloodshot.markup.Op.push_point(mut pen, 1.0, 1.0, 3.0)
+    assert pen.points.len() == 2u64
+    bloodshot.markup.Op.push_point(mut pen, 10.0, 0.0, 3.0)
+    assert pen.points.len() == 4u64
+    assert !bloodshot.markup.Op.is_trivial(pen)
+    let tiny = bloodshot.markup.Op { kind: .Rect, x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
+    assert bloodshot.markup.Op.is_trivial(tiny)
+    let big = bloodshot.markup.Op { kind: .Rect, x1: 0.0, y1: 0.0, x2: 30.0, y2: 10.0 }
+    assert !bloodshot.markup.Op.is_trivial(big)
+    let empty_text = bloodshot.markup.Op { kind: .Text, text: "   " }
+    assert bloodshot.markup.Op.is_trivial(empty_text)
+}

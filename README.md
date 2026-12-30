@@ -1,0 +1,249 @@
+# BloodShot
+
+A tray-resident Linux screenshot tool with a built-in markup viewer, written in
+[Blood](https://github.com/anomalyco/blood) 0.0.28. BloodShot takes the pain out of
+desktop screenshots: one configurable global hotkey, selection memory, automatic
+saving before the viewer opens, and fast markup with lines, arrows, shapes,
+highlighter, and text — themed in Blood's dark palette with
+[Blood Icons](https://bloodcode.dev/icons/) and [Blood Mono](https://bloodcode.dev/mono/).
+
+![BloodShot viewer with markup](screenshots/viewer.png)
+
+## Features
+
+- **Lives in the system tray** — a StatusNotifierItem icon with a
+  `com.canonical.dbusmenu` menu. Start hidden at login with `--tray` (the installer
+  adds an XDG autostart entry) and left-click the tray icon to open the viewer.
+- **Configurable global hotkey** — click the hotkey card in Settings, press the new
+  shortcut, and it is re-registered immediately; no restart or config editing. Default:
+  `Ctrl+Alt+S`. Supports Ctrl / Alt / Shift / Super with letters, digits, F1–F12 and
+  named keys. Works with Caps Lock / Num Lock on.
+- **Three capture modes** for the hotkey:
+  - **Select region** — frozen-screen overlay, drag a rectangle (or click inside the
+    remembered selection / press Enter to reuse it).
+  - **Full screen** — instant whole desktop capture.
+  - **Repeat last** — re-capture the remembered region with no overlay; falls back to
+    drag-to-select if nothing is remembered.
+- **Selection memory** — the last rectangle is persisted in `config.json` and shown as
+  the default selection on the next region capture. Forget it from Settings at any time.
+- **Always saved to disk** — every capture is encoded and written atomically to the
+  screenshots folder *before* the viewer opens. Default folder:
+  `~/Pictures/BloodShot` (configurable, `~` expands). Closing or hiding the viewer
+  auto-saves unsaved markup edits as well.
+- **Configurable media type and quality** — PNG (lossless), JPEG (quality 1–100,
+  baseline 4:4:4) and WebP (lossless). Quality applies to JPEG.
+- **Markup viewer** with Google-Photos-style tools:
+  - Pen (freehand), Line, Arrow, Rectangle, Ellipse, Marker (translucent highlighter),
+    Text.
+  - 8-color palette for strokes and text separately, stroke-width slider (1–30 px),
+    text size slider (12–120 px), four text fonts (Blood Mono, Sans, Serif, Mono).
+  - Live text preview on the image, Undo/Redo (60-step history), Clear, Save,
+    Save copy (`_edited` suffix), Open folder, Hide to tray.
+  - `Ctrl+S` save, `Ctrl+Z` undo, `Ctrl+Shift+Z` redo; `Enter` places text, `Esc`
+    cancels text or hotkey recording.
+- **Blood theming** — dark charcoal surfaces, blood-red accent, Blood Mono for all UI
+  text, 38 rasterized Blood Icons in the sidebar, tool grid and settings, and a custom
+  `scan-eye` hicolor icon theme (app, window and tray icons).
+
+| Settings | Startup & tray |
+|---|---|
+| ![Settings](screenshots/settings.png) | ![Startup and tray](screenshots/settings-startup.png) |
+
+| Empty viewer | Region overlay with remembered selection |
+|---|---|
+| ![Empty viewer](screenshots/viewer-empty.png) | ![Overlay with selection memory](screenshots/overlay-memory.png) |
+
+The flattened image saved by the markup engine:
+
+![Saved markup](screenshots/saved-markup.png)
+
+## Build
+
+Requirements (Linux x86-64 tested):
+
+- Blood 0.0.28+: `curl -fsSL https://blood-lang.org/install.sh | sh` then
+  `export PATH="$HOME/.blood/bin:$PATH"`
+- Clang 19 or newer for the native UI package (`pkg/ui`)
+- `wgpu-native` v29 headers and library (for example in
+  `~/.local/opt/wgpu-29/{include,lib}` or `/usr/local`)
+- Development packages for Blood's native UI: Wayland, XCB, xkbcommon, FreeType,
+  HarfBuzz, Fontconfig
+- Development headers for this app's host layer: XCB, Cairo, Fontconfig
+  (`libxcb1-dev libcairo2-dev libfontconfig1-dev`); libdbus-1 is linked for the tray
+  (the app ships a minimal ABI header, so `libdbus-1-dev` is optional)
+- A Vulkan driver (Mesa lavapipe works for software rendering / Xephyr tests)
+- Optional: DejaVu / system fonts for the non-Blood-Mono markup fonts
+
+```sh
+scripts/build.sh              # check + test + build -> dist/bloodshot
+scripts/install.sh            # ~/.local/bin/bloodshot, assets, icons, launcher,
+                              # and ~/.config/autostart/bloodshot.desktop (--tray)
+scripts/install.sh --no-autostart
+```
+
+`scripts/blood-clang` is a local build wrapper: in this workspace it picks up the
+prepared Clang/sysroot and wgpu-native under `/tmp/opencode` and
+`~/.local/opt/wgpu-29`; on a normal machine it falls back to `clang` from `PATH`.
+Set `BLOOD_CC=/path/to/wrapper-or-clang` to override.
+
+## Usage
+
+```sh
+bloodshot             # open the viewer window (tray icon is always active)
+bloodshot --tray      # start hidden in the tray (used by autostart)
+bloodshot --settings  # open the Settings page
+bloodshot --capture   # take a region screenshot (uses the remembered selection)
+bloodshot --full      # take a full-screen screenshot
+bloodshot --repeat    # re-capture the last remembered region
+```
+
+Tray menu:
+
+1. **Take screenshot** — current hotkey mode
+2. **Capture full screen**
+3. **Repeat last selection**
+4. **Open last screenshot**
+5. **Open screenshots folder**
+6. **Settings…**
+7. **Quit BloodShot**
+
+Left-clicking the tray icon opens the viewer (or the last screenshot if the viewer is
+empty); middle-click / `SecondaryActivate` takes a region screenshot.
+
+BloodShot is single-instance: the first launch holds a `flock` lock and Unix datagram
+socket in the runtime directory (`$XDG_RUNTIME_DIR/bloodshot`). A second launch
+forwards its action (`--show`, `--settings`, `--capture`, `--full`, `--repeat`) to the
+running instance and exits 0; a duplicate `--tray` autostart exits quietly.
+
+### Hotkey recording
+
+Open **Settings → Capture → Global hotkey**, click the hotkey card so it says
+“Press keys…”, then press a chord such as `Ctrl+Alt+H` or `Super+Shift+4`. Press `Esc`
+to cancel. The new shortcut is parsed, saved to `config.json`, and registered with
+`XGrabKey` on the X11 root window immediately. A hotkey must include a modifier
+unless it is an F-key.
+
+### Selection memory
+
+After a region capture the rectangle `(x, y, w, h)` is stored with the rest of the
+settings. The next region overlay starts with that rectangle bright and the rest of
+the screen dimmed:
+
+- drag anywhere → capture a new region and remember it
+- `Enter`, or click inside the remembered rectangle → capture it again
+- `Esc` or right-click → cancel (the viewer is restored if it was open)
+
+Repeat-last mode skips the overlay and captures the remembered rectangle immediately.
+
+## Configuration
+
+Stored at `${BLOODSHOT_HOME:-${XDG_CONFIG_HOME:-~/.config}/bloodshot}/config.json`.
+Changes in the Settings page are saved automatically.
+
+```json
+{
+  "version": 1,
+  "hotkey": "Ctrl+Alt+S",
+  "mode": "Region",
+  "save_dir": "",
+  "format": "Png",
+  "quality": 90,
+  "last_selection": { "x": 0, "y": 0, "w": 0, "h": 0 },
+  "last_path": ""
+}
+```
+
+- `mode`: `Region`, `FullScreen`, or `RepeatLast`
+- `save_dir`: empty means `~/Pictures/BloodShot`; `~/…` paths are expanded
+- `format`: `Png`, `Jpeg`, or `Webp`
+- `quality`: 1–100 for JPEG; PNG and WebP are lossless
+- `last_path`: last saved screenshot, used by *Open last screenshot*
+
+Environment overrides useful for tests and portable installs:
+`BLOODSHOT_HOME` (config + data root), `BLOODSHOT_RUNTIME_DIR` (raw capture/export
+scratch), `BLOODSHOT_FONT` (Blood Mono TTF path). The app copies a bundled
+`assets/BloodMono.ttf` into its data directory when it is not already there.
+
+## Architecture
+
+- **Blood UI** (`main.blood`, `ui_app.blood`, `ui_draw.blood`, `icons.blood`):
+  a single `ui.Window` opened with `start_hidden` when launched with `--tray`, driven
+  by a small manual event loop (`Window.poll_window`, `Window.route_event_with`,
+  `Scene.step_host_with`, `Window.present`). The manual loop lets the app intercept
+  the window-close `EV_QUIT` and hide to the tray instead of exiting, while tray Quit
+  posts `EV_QUIT` with the app-quit flag and a host-side quit flag that the loop checks
+  every iteration. `App` holds settings, the current image, vector annotations,
+  undo/redo history and UI state.
+- **Pure Blood logic** (`model.blood`, `config.blood`, `markup.blood`, `capture.blood`,
+  `util.blood`): JSON config, BSRAW1 raw-capture container, PNG/JPEG/WebP encoding via
+  Blood's `image` package, and the annotation export script.
+- **Linux host layer** (`host/shot_host.c`, linked as the app's own FFI):
+  - StatusNotifierItem + dbusmenu tray service (pixel icons generated from
+    `assets/bloodshot.svg` by `tools/gen_icons.py` into `host/shot_host_icon.h`)
+  - X11 global hotkey thread (`XGrabKey`, lock-modifier combinations, live re-grab)
+  - X11 screen grab and frozen-screen selection overlay (XCB pixmaps, crosshair
+    cursor, selection-memory highlight, size label, Enter/Esc/right-click handling)
+  - Cairo markup renderer that flattens the annotation script onto the original RGBA
+    pixels; Blood then encodes and writes the result
+  - XDG autostart file management, `xdg-open` folder helper, window activation/raise
+  - single-instance `flock` lock + Unix datagram action forwarding
+  - image upload/visibility bridges into the linked `ui` host ABI
+- **Tests** (`markup_tests.blood`, `model_tests.blood`, `capture_tests.blood`):
+  13 tests covering config round-trips, sanitization, path helpers, hotkey formatting,
+  annotation scripts, raw capture parsing, and PNG/JPEG/WebP encoding.
+
+### Why a C host layer?
+
+Blood's `pkg/ui` covers windows, controls, layout, canvas strokes, text and images.
+Desktop-specific pieces that are not part of the toolkit — SNI tray icons, X11 global
+grab, frozen-screen overlays, Cairo flattening for export, autostart files — live in
+`host/shot_host.c`, keeping the vendored `ui` package untouched.
+
+## Testing in Xephyr
+
+The UI was built and validated inside a nested X server (`Xephyr :8 -screen 1400x900`)
+with a private D-Bus session and an isolated `HOME`/`BLOODSHOT_HOME`, using synthetic
+XTEST mouse/keyboard events and D-Bus calls to the tray service:
+
+- viewer, empty state and settings page rendering
+- global hotkey capture and reassignment (`Ctrl+Alt+S` → `Ctrl+Alt+H`), old hotkey
+  rejection, Esc cancellation
+- region drag capture, Enter reuse and click-inside reuse of the remembered selection
+- full-screen mode, repeat-last mode, fallback to selection when nothing is remembered
+- PNG, JPEG (quality 47) and WebP output written to default and custom folders
+- all markup tools (pen, line, arrow, rectangle, ellipse, marker, text with font/size/
+  color changes), undo/redo, clear, save, save copy, and Cairo export matching the
+  on-screen preview
+- auto-save on window close, hide-to-tray, tray Activate / Open last / Settings /
+  Repeat / Quit (including Quit while hidden), StatusNotifierItem registration with a
+  mock watcher
+- single-instance lock and action forwarding (second launch exits 0), `_NET_WM_ICON`
+  from the generated `scan-eye` pixmaps
+- autostart file creation/removal and "Use default" folder reset
+
+```sh
+Xephyr :8 -screen 1400x900 -ac -noreset &
+DISPLAY=:8 ./dist/bloodshot --settings
+```
+
+## Limitations
+
+- **X11 / XWayland:** global hotkeys and screen capture use X11 (`XGrabKey` + root
+  window pixmap). Under a Wayland session they work for XWayland windows when the
+  compositor permits it, but native Wayland global shortcuts and compositor capture
+  (xdg-desktop-portal / PipeWire) are not implemented. Use an X11 session (or
+  XWayland) for full functionality.
+- **Tray support:** the icon uses the StatusNotifierItem protocol, supported by KDE
+  Plasma, XFCE, Cinnamon, LXQt, and GNOME with the AppIndicator extension. Legacy
+  XEmbed-only trays are not supported.
+- **Markup:** annotations are additive (move/resize of existing annotations and
+  cropping are not implemented); undo/redo covers all edits.
+- **Selection overlay** uses the frozen screen snapshot taken at trigger time, so it
+  does not show live changes until the next capture.
+
+## Licences
+
+BloodShot is MIT licensed. Blood Icons and Blood Mono are MIT licensed by decocereus;
+their licence and notice files are in `assets/` and installed alongside the app.
+Blood Icons includes drawings from Lucide (ISC / MIT); see
+`assets/NOTICE-Blood-Icons.txt`.

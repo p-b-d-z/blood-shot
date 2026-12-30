@@ -1,0 +1,151 @@
+/// BloodShot entry point: hidden tray-resident window, manual UI loop, and host polling.
+namespace bloodshot
+
+fn write_line(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) catch { _ => {} }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, bloodshot.Host } {
+        let args = std.os.args()
+        let start_hidden = false
+        let start_settings = false
+        let capture_mode: i64 = -1i64
+        let tray_only = false
+        let explicit_action = false
+        let action = "show".clone()
+        let i = 0u64
+        while (i < args.len()) {
+            let a = args[i]
+            if (a == "--tray") {
+                start_hidden = true
+                tray_only = true
+            } else if (a == "--settings") {
+                start_settings = true
+                explicit_action = true
+                action = "settings".clone()
+            } else if (a == "--show") {
+                start_hidden = false
+                explicit_action = true
+                action = "show".clone()
+            } else if (a == "--capture") {
+                start_hidden = true
+                capture_mode = 0i64
+                explicit_action = true
+                action = "capture".clone()
+            } else if (a == "--full") {
+                start_hidden = true
+                capture_mode = 1i64
+                explicit_action = true
+                action = "full".clone()
+            } else if (a == "--repeat") {
+                start_hidden = true
+                capture_mode = 2i64
+                explicit_action = true
+                action = "repeat".clone()
+            } else if (a == "--version") {
+                write_line("BloodShot ${bloodshot.util.APP_VERSION}\n")
+                return 0u8
+            } else if (a == "--help" || a == "-h") {
+                write_line("BloodShot ${bloodshot.util.APP_VERSION} - tray screenshot tool with markup\n\nUsage: bloodshot [--tray] [--settings] [--capture|--full|--repeat] [--show]\n\n  --tray      start hidden in the system tray (used at login)\n  --settings  open the Settings page\n  --capture   take a region screenshot (uses the remembered selection)\n  --full      take a full-screen screenshot\n  --repeat    re-capture the last remembered region\n  --show      open the viewer window\n")
+                return 0u8
+            }
+            i += 1u64
+        }
+        if (tray_only && !explicit_action) {
+            action = "noop".clone()
+        }
+        // Single instance: lock the runtime directory; a second launch forwards its
+        // action (--show, --settings, --capture, ...) to the running instance and exits.
+        let runtime_dir = bloodshot.util.runtime_dir()
+        let primary = bloodshot.Host.acquire_instance(runtime_dir, action)
+        if (primary != 1u64) {
+            return 0u8
+        }
+        let sh = ui.Window.open(1280.0, 820.0, "BloodShot", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { start_hidden, min_w_pt: 1040.0, min_h_pt: 680.0 })
+        if (!sh.is_open()) {
+            return 2u8
+        }
+        defer sh.close()
+        let app = bloodshot.ui_app.init_app()
+        app.host = ui.Window.host_handle(sh)
+        if (start_settings) {
+            app.page = bloodshot.ui_app.Page.Settings
+        }
+        let _ = Host.init(app.host)
+        defer Host.shutdown()
+        if (!app.font_path.is_empty()) {
+            let ok = sh.font(ui.FACE_USER, app.font_path, 0u8)
+            if (ok) {
+                let _ = sh.font(ui.FACE_USER + 1u8, "sans-serif", 0u8)
+                let _ = sh.font(ui.FACE_USER + 2u8, "serif", 0u8)
+                let _ = sh.font(ui.FACE_USER + 3u8, "monospace", 0u8)
+            }
+        } else {
+            let _ = sh.font(ui.FACE_USER, "monospace", 0u8)
+            let _ = sh.font(ui.FACE_USER + 1u8, "sans-serif", 0u8)
+            let _ = sh.font(ui.FACE_USER + 2u8, "serif", 0u8)
+            let _ = sh.font(ui.FACE_USER + 3u8, "monospace", 0u8)
+        }
+        app.icons = bloodshot.icons.upload_icons(mut sh)
+        bloodshot.ui_app.configure_host(app)
+        if (capture_mode >= 0i64) {
+            let _ = Host.request_capture(capture_mode.to_u64())
+        }
+        let scene = ui.Scene.open<bloodshot.ui_app.Msg>(512u64, 1280.0, 820.0)
+        let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+        let text = ui.OutlineText {}
+        let kind0 = scene.step_host_with(app, mut sh, |a: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>| { bloodshot.ui_draw.draw_app(a, mut v) })
+        let active0 = scene.wants_frame()
+        let _ = sh.present(mut scene, kind0, active0)
+        let running = true
+        while (running && !app.quit_requested) {
+            let n = { let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64); sh.poll_window(16u64, mut into, mut scene, text) }
+            for j in 0..n {
+                let e = ev.get(j)
+                if (e.kind == ui.engine.EV_QUIT) {
+                    if ((e.mods & 1u32) != 0u32 || app.quit_requested) {
+                        running = false
+                        break
+                    }
+                    if (bloodshot.ui_app.auto_save_on_hide(mut app)) {
+                        Host.hide()
+                    }
+                    scene.invalidate()
+                    continue
+                }
+                let ok = sh.route_event_with(
+                    e,
+                    mut scene,
+                    mut app,
+                    |a: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>| { bloodshot.ui_draw.draw_app(a, mut v) },
+                    |mut a: bloodshot.ui_app.App, move m: bloodshot.ui_app.Msg, move c: ui.Cmds<bloodshot.ui_app.Msg>| -> ui.Cmds<bloodshot.ui_app.Msg> { bloodshot.ui_app.on(mut a, move m, move c) },
+                )
+                if (!ok) {
+                    running = false
+                    break
+                }
+            }
+            if (bloodshot.Host.quit_requested() == 1u64 || app.quit_requested) {
+                running = false
+                break
+            }
+            if (!running || app.quit_requested) {
+                break
+            }
+            let host_changed = bloodshot.ui_app.poll_host(mut app)
+            if (host_changed) {
+                scene.invalidate()
+            }
+            let kind = scene.step_host_with(app, mut sh, |a: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>| { bloodshot.ui_draw.draw_app(a, mut v) })
+            if (!(kind is .Idle) || sh.has_pending_submit()) {
+                let active = scene.wants_frame()
+                let _ = sh.present(mut scene, kind, active)
+            }
+        }
+        if (app.quit_requested || bloodshot.Host.quit_requested() == 1u64) {
+            let _ = bloodshot.ui_app.auto_save_on_hide(mut app)
+        }
+        0u8
+    }
+}

@@ -1,0 +1,162 @@
+/// Raw RGBA capture I/O, encoding, saving and markup flattening.
+namespace bloodshot.capture
+
+pub struct SaveResult {
+    pub ok: bool = false
+    pub path: str = ""
+    pub bytes: u64 = 0
+    pub error: str = ""
+}
+
+pub fn raw_path(runtime_dir: str) -> str {
+    std.path.join(runtime_dir, "capture.raw")
+}
+
+pub fn base_raw_path(runtime_dir: str) -> str {
+    std.path.join(runtime_dir, "base.raw")
+}
+
+pub fn out_raw_path(runtime_dir: str) -> str {
+    std.path.join(runtime_dir, "markup_out.raw")
+}
+
+pub fn script_path(runtime_dir: str) -> str {
+    std.path.join(runtime_dir, "markup.txt")
+}
+
+fn push_u32le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255u32).to_u8())
+    out.push(((v >> 8u32) & 255u32).to_u8())
+    out.push(((v >> 16u32) & 255u32).to_u8())
+    out.push(((v >> 24u32) & 255u32).to_u8())
+}
+
+fn u32le_at(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() | (b[at + 1u64].to_u64() << 8u64) | (b[at + 2u64].to_u64() << 16u64) | (b[at + 3u64].to_u64() << 24u64)
+}
+
+/// Decode the BSRAW1 container emitted by the host layer.
+pub fn parse_raw(bytes: [u8]) -> Option<bloodshot.model.RawImage> {
+    if (bytes.len() < 16u64) {
+        return .None
+    }
+    if (bytes[0u64] != 'B' || bytes[1u64] != 'S' || bytes[2u64] != 'R' || bytes[3u64] != 'A' ||
+        bytes[4u64] != 'W' || bytes[5u64] != '1' || bytes[6u64] != 0u8 || bytes[7u64] != 0u8) {
+        return .None
+    }
+    let w = u32le_at(bytes, 8u64)
+    let h = u32le_at(bytes, 12u64)
+    if (w == 0u64 || h == 0u64 || w > 16384u64 || h > 16384u64) {
+        return .None
+    }
+    let need = w * h * 4u64
+    if (bytes.len() < 16u64 + need) {
+        return .None
+    }
+    let pixels: Vec<u8> = bytes[16u64..16u64 + need].to_vec()
+    .Some(bloodshot.model.RawImage { w, h, pixels })
+}
+
+pub fn read_raw(path: str) -> Option<bloodshot.model.RawImage> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { _ => return .None }
+    bloodshot.capture.parse_raw(bytes)
+}
+
+pub fn encode_raw(img: bloodshot.model.RawImage) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(16u64 + img.pixels.len())
+    out.push_bytes(b"BSRAW1\0\0")
+    push_u32le(mut out, img.w.to_u32())
+    push_u32le(mut out, img.h.to_u32())
+    out.push_bytes(img.pixels)
+    out
+}
+
+pub fn write_raw(path: str, img: bloodshot.model.RawImage) -> bool needs { std.sys.Fs } {
+    let bytes = bloodshot.capture.encode_raw(img)
+    std.sys.Fs.write_atomic(path, bytes) catch { _ => return false }
+    true
+}
+
+pub fn encode_image(img: bloodshot.model.RawImage, format: bloodshot.model.ImageFormat, quality: u64) -> Option<Vec<u8>> {
+    let encoded = try {
+        match format {
+            .Png => {
+                let pic = image.Image { w: img.w.to_u32(), h: img.h.to_u32(), pixels: img.pixels.clone() }
+                .Some(image.png_encode(pic)?)
+            }
+            .Jpeg => {
+                let pic = image.Image { w: img.w.to_u32(), h: img.h.to_u32(), pixels: img.pixels.clone() }
+                let q = bloodshot.util.clamp_quality(quality).to_u32()
+                .Some(image.jpeg_encode(pic, q)?)
+            }
+            .Webp => {
+                let pic = image.Image { w: img.w.to_u32(), h: img.h.to_u32(), pixels: img.pixels.clone() }
+                .Some(image.webp_encode(pic)?)
+            }
+        }
+    } catch { _ => .None }
+    encoded
+}
+
+pub fn write_image_to(path: str, img: bloodshot.model.RawImage, format: bloodshot.model.ImageFormat, quality: u64) -> bloodshot.capture.SaveResult needs { std.sys.Fs } {
+    let .Some(bytes) = bloodshot.capture.encode_image(img, format, quality) else {
+        return bloodshot.capture.SaveResult { ok: false, path: "", bytes: 0u64, error: "Could not encode image" }
+    }
+    std.sys.Fs.write_atomic(path, bytes) catch { _ => return bloodshot.capture.SaveResult { ok: false, path: "", bytes: 0u64, error: "Could not write screenshot file" } }
+    bloodshot.capture.SaveResult { ok: true, path: path.clone(), bytes: bytes.len(), error: "" }
+}
+
+/// Save a new screenshot into `save_dir_raw` (or `~/Pictures/BloodShot`), choosing a unique name.
+pub fn save_new(save_dir_raw: str, format: bloodshot.model.ImageFormat, quality: u64, img: bloodshot.model.RawImage, suffix: str) -> bloodshot.capture.SaveResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let dir = bloodshot.util.resolve_save_dir(save_dir_raw)
+    std.sys.Fs.make_dir_all(dir) catch { _ => return bloodshot.capture.SaveResult { ok: false, path: "", bytes: 0u64, error: "Could not create screenshot folder" } }
+    let stamp = bloodshot.util.file_timestamp()
+    let ext = bloodshot.model.ImageFormat.ext(format)
+    let stem = if (suffix.is_empty()) { "BloodShot_$stamp" } else { "BloodShot_${stamp}_$suffix" }
+    let name = "${stem}.$ext"
+    let path = std.path.join(dir, name)
+    let n = 2u64
+    let final_path = path.clone()
+    loop {
+        let exists = std.sys.Fs.exists(final_path) catch { _ => false }
+        if (!exists) {
+            break
+        }
+        let alt = std.path.join(dir, "${stem}_$n.$ext")
+        final_path = alt
+        n += 1u64
+    }
+    bloodshot.capture.write_image_to(final_path, img, format, quality)
+}
+
+pub fn load_file(path: str) -> Option<bloodshot.model.RawImage> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { _ => return .None }
+    let decoded = image.decode(bytes, image.Caps.default()) catch { _ => return .None }
+    .Some(bloodshot.model.RawImage { w: decoded.w.to_u64(), h: decoded.h.to_u64(), pixels: decoded.pixels })
+}
+
+/// Flatten `ops` onto `base` through the host's Cairo renderer.
+pub fn compose_markup(runtime_dir: str, font_path: str, base: bloodshot.model.RawImage, ops: [bloodshot.markup.Op]) -> Option<bloodshot.model.RawImage> needs { std.sys.Fs, bloodshot.Host } {
+    std.sys.Fs.make_dir_all(runtime_dir) catch { _ => return .None }
+    let base_path = bloodshot.capture.base_raw_path(runtime_dir)
+    let out_path = bloodshot.capture.out_raw_path(runtime_dir)
+    let script_file = bloodshot.capture.script_path(runtime_dir)
+    if (!bloodshot.capture.write_raw(base_path, base)) {
+        return .None
+    }
+    let script = bloodshot.markup.encode_script(ops)
+    std.sys.Fs.write_atomic(script_file, std.bytes.of_str(script)) catch { _ => return .None }
+    let ok = bloodshot.Host.render_markup(base_path, out_path, script_file, font_path)
+    if (ok != 1u64) {
+        return .None
+    }
+    bloodshot.capture.read_raw(out_path)
+}
+
+/// Bump a path's filename with a new suffix before the extension.
+pub fn replace_basename(path: str, suffix: str) -> str {
+    let dir = std.path.parent(path) catch { _ => "." }
+    let base = bloodshot.util.basename(path)
+    let out = "${dir}/${base}_${suffix}"
+    out
+}

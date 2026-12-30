@@ -1,0 +1,8 @@
+.blood/
+*.o
+*.a
+*.so
+*.d
+*.exe
+*.pdb
+/dist/

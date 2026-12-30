@@ -1,0 +1,25 @@
+#!/bin/sh
+# Clang wrapper for Blood native builds on this machine.
+# Blood clears CPATH/C_INCLUDE_PATH, so pkg/ui and the app's host layer need the
+# local sysroot and wgpu-native paths passed explicitly.
+set -eu
+SYSROOT=/tmp/opencode/sysroot
+WGPU_HOME="$HOME/.local/opt/wgpu-29"
+if [ -x "$SYSROOT/usr/lib/llvm-21/bin/clang-21" ]; then
+    CLANG="$SYSROOT/usr/lib/llvm-21/bin/clang-21"
+    export LD_LIBRARY_PATH="$WGPU_HOME/lib:$SYSROOT/usr/lib/llvm-21/lib:$SYSROOT/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
+    INC="-I/tmp/opencode/include -I/tmp/opencode/include/freetype2 -I/tmp/opencode/include/harfbuzz -I/tmp/opencode/include/fribidi -resource-dir /tmp/opencode/lib/clang/21"
+    LINK="-L$WGPU_HOME/lib -L$SYSROOT/usr/lib/x86_64-linux-gnu -Wl,-rpath,$WGPU_HOME/lib -Wl,-rpath,$SYSROOT/usr/lib/x86_64-linux-gnu -Wl,--disable-new-dtags"
+else
+    CLANG="${BLOOD_CC_REAL:-clang}"
+    INC=""
+    LINK=""
+fi
+case " $* " in
+  *" -c "*|*" -E "*|*" -S "*|*" -print-"*|*" -M"*|*" -MM"*)
+    exec "$CLANG" $INC "$@"
+    ;;
+  *)
+    exec "$CLANG" $INC "$@" $LINK
+    ;;
+esac

@@ -1,0 +1,136 @@
+/// Small path, formatting and time helpers shared by BloodShot modules.
+namespace bloodshot.util
+
+pub const APP_NAME: str = "bloodshot"
+pub const APP_VERSION: str = "0.1.0"
+pub const DEFAULT_HOTKEY: str = "Ctrl+Alt+S"
+pub const POLL_MS: u64 = 0u64
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? "/"
+}
+
+/// Directory containing config.json and installed assets. `BLOODSHOT_HOME` overrides it
+/// so tests and portable installs stay out of the real profile.
+pub fn config_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODSHOT_HOME") is .Some(v) {
+        if !v.trim().is_empty() {
+            return std.path.normalize(v.trim())
+        }
+    }
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(x) {
+        if !x.trim().is_empty() {
+            return std.path.join(std.path.normalize(x.trim()), APP_NAME)
+        }
+    }
+    std.path.join(std.path.join(home_dir(), ".config"), APP_NAME)
+}
+
+pub fn data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODSHOT_HOME") is .Some(v) {
+        if !v.trim().is_empty() {
+            return std.path.join(std.path.normalize(v.trim()), "data")
+        }
+    }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(x) {
+        if !x.trim().is_empty() {
+            return std.path.join(std.path.normalize(x.trim()), APP_NAME)
+        }
+    }
+    std.path.join(std.path.join(home_dir(), ".local/share"), APP_NAME)
+}
+
+pub fn runtime_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODSHOT_RUNTIME_DIR") is .Some(v) {
+        if !v.trim().is_empty() {
+            return std.path.normalize(v.trim())
+        }
+    }
+    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(x) {
+        if !x.trim().is_empty() {
+            return std.path.join(std.path.normalize(x.trim()), APP_NAME)
+        }
+    }
+    std.path.join(data_dir(), "run")
+}
+
+pub fn default_save_dir() -> str needs { std.sys.Env } {
+    std.path.join(std.path.join(home_dir(), "Pictures"), "BloodShot")
+}
+
+/// Expand a leading `~` and normalize an output directory. Empty means the default.
+pub fn resolve_save_dir(raw: str) -> str needs { std.sys.Env } {
+    let t = raw.trim()
+    if t.is_empty() {
+        return default_save_dir()
+    }
+    if t == "~" {
+        return home_dir()
+    }
+    if t.starts_with("~/") {
+        let rest: view str = t[2..t.len()]
+        return std.path.join(home_dir(), rest.to_owned())
+    }
+    std.path.normalize(t)
+}
+
+pub fn format_bytes(n: u64) -> str {
+    let units: [str; 5] = ["B", "KB", "MB", "GB", "TB"]
+    let value: f64 = n.to_f64()
+    let unit: u64 = 0
+    let kb: f64 = 1024.0
+    while (value >= kb && unit < 4) {
+        value = value / kb
+        unit += 1
+    }
+    if (unit == 0) {
+        return "$n B"
+    }
+    let tenths: u64 = (value * 10.0 + 0.5).to_u64()
+    "${tenths / 10}.${tenths % 10} ${units[unit]}"
+}
+
+/// Filesystem-safe local timestamp: `YYYY-MM-DD_HH-MM-SS`.
+pub fn file_timestamp() -> str needs { std.sys.Clock } {
+    let ts = std.time.Timestamp { ns: std.time.wall_ns() }
+    let dt = std.time.local(ts) catch { _ => std.time.utc(ts) }
+    std.time.format_civil(dt, "%Y-%m-%d_%H-%M-%S")
+}
+
+/// Final path component of `p` (`"/a/b/"` gives `"b"`, `""` gives `""`).
+pub fn basename(p: str) -> str {
+    let end = p.len()
+    while (end > 0 && p.byte(end - 1) == '/') {
+        end -= 1
+    }
+    if (end == 0) {
+        return ""
+    }
+    let start = end
+    while (start > 0 && p.byte(start - 1) != '/') {
+        start -= 1
+    }
+    let out: view str = p[start..end]
+    out.to_owned()
+}
+
+/// Shorten a path for display, keeping the final components.
+pub fn tail_path(p: str, max_len: u64) -> str {
+    if (p.len() <= max_len) {
+        return p.clone()
+    }
+    let skip = p.len() - max_len + 3u64
+    let start = p.floor_char_boundary(skip)
+    let out = "..."
+    let rest: view str = p[start..p.len()]
+    out.push(rest)
+    out
+}
+
+pub fn clamp_quality(q: u64) -> u64 {
+    if (q < 1u64) { 1u64 } else if (q > 100u64) { 100u64 } else { q }
+}
+
+pub fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if (v < lo) { lo } else if (v > hi) { hi } else { v }
+}

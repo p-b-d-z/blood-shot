@@ -1,0 +1,46 @@
+/// Loading and saving `config.json` atomically.
+namespace bloodshot.config
+
+pub fn path(dir: str) -> str {
+    std.path.join(dir, "config.json")
+}
+
+pub fn sanitize(cfg0: bloodshot.model.Config) -> bloodshot.model.Config {
+    let cfg = bloodshot.model.Config {
+        version: 1u64
+        hotkey: cfg0.hotkey.trim().clone()
+        mode: cfg0.mode
+        save_dir: cfg0.save_dir.trim().clone()
+        format: cfg0.format
+        quality: bloodshot.util.clamp_quality(cfg0.quality)
+        last_selection: cfg0.last_selection
+        last_path: cfg0.last_path.trim().clone()
+    }
+    if (cfg.hotkey.is_empty()) {
+        cfg.hotkey = bloodshot.util.DEFAULT_HOTKEY.clone()
+    }
+    cfg
+}
+
+pub fn default_config() -> bloodshot.model.Config {
+    bloodshot.model.Config {}
+}
+
+pub fn try_load(dir: str) -> Option<bloodshot.model.Config> needs { std.sys.Fs } {
+    let p = bloodshot.config.path(dir)
+    let present = std.sys.Fs.exists(p) catch { _ => return .None }
+    if (!present) {
+        return .None
+    }
+    let text = std.sys.Fs.read_text(p) catch { _ => return .None }
+    let cfg = std.json.decode<bloodshot.model.Config>(text) catch { _ => return .None }
+    .Some(bloodshot.config.sanitize(cfg))
+}
+
+pub fn save(dir: str, cfg: bloodshot.model.Config) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(dir) catch { _ => return false }
+    let clean = bloodshot.config.sanitize(cfg)
+    let text = std.json.encode(clean)
+    std.sys.Fs.write_atomic(bloodshot.config.path(dir), text) catch { _ => return false }
+    true
+}
