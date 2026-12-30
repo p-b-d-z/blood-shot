@@ -13,8 +13,15 @@ pub enum Msg {
     Nav(u64)
     Take(u64)
     ToolPick(u64)
+    RotateImage(bloodshot.rotate.Rotation)
     LineColor(u64)
     TextColor(u64)
+    CustomColorOpen(u64)
+    CustomColorClose
+    CustomColorApply
+    PickerWheel(f32, f32)
+    PickerValue(f32)
+    PickerHex(str)
     LineWidth(f32)
     TextSize(f32)
     FontPick(u64)
@@ -84,12 +91,21 @@ pub struct App {
     pub ops: Vec<bloodshot.markup.Op> = []
     pub undo_ops: Vec<Vec<bloodshot.markup.Op>> = []
     pub redo_ops: Vec<Vec<bloodshot.markup.Op>> = []
+    pub undo_steps: Vec<u64> = []
+    pub redo_steps: Vec<u64> = []
     pub dirty: bool = false
     pub tool: bloodshot.markup.Tool = bloodshot.markup.Tool.Line
     pub line_color: bloodshot.markup.Rgba = bloodshot.markup.Rgba { r: 229u8, g: 72u8, b: 77u8, a: 255u8 }
     pub line_color_ix: u64 = 0u64
     pub text_color: bloodshot.markup.Rgba = bloodshot.markup.Rgba { r: 229u8, g: 72u8, b: 77u8, a: 255u8 }
     pub text_color_ix: u64 = 0u64
+    pub color_picker_open: bool = false
+    pub color_picker_target: u64 = 0u64
+    pub picker_h: f32 = 0.0
+    pub picker_s: f32 = 1.0
+    pub picker_v: f32 = 1.0
+    pub picker_hex: str = "#E5484D"
+    pub picker_color: bloodshot.markup.Rgba = bloodshot.markup.Rgba { r: 229u8, g: 72u8, b: 77u8, a: 255u8 }
     pub line_width: f32 = 6.0
     pub text_size: f32 = 36.0
     pub text_font: u8 = 0u8
@@ -109,6 +125,8 @@ pub struct App {
     pub notice: str = ""
     pub notice_kind: u64 = 0u64
     pub notice_until: u64 = 0u64
+    pub clipboard_copied: bool = false
+    pub clipboard_copied_until: u64 = 0u64
     pub autostart: bool = false
     pub quit_requested: bool = false
     pub delete_armed: bool = false
@@ -134,6 +152,7 @@ pub const THUMB_MAX_W: u64 = 112u64
 pub const THUMB_MAX_H: u64 = 76u64
 pub const THUMB_SYNC_COUNT: u64 = 6u64
 pub const NOTICE_DURATION_NS: u64 = 4_000_000_000u64
+pub const CLIPBOARD_CHECK_DURATION_NS: u64 = 2_000_000_000u64
 
 pub fn clamp_zoom(z: f32) -> f32 {
     bloodshot.util.clamp_f32(z, bloodshot.ui_app.ZOOM_MIN, bloodshot.ui_app.ZOOM_MAX)
@@ -412,10 +431,95 @@ fn upload_shot(mut app: App, pixels: [u8], w: u64, h: u64) needs { bloodshot.Hos
 
 fn push_undo(mut app: App) {
     app.undo_ops.push(app.ops.clone())
+    app.undo_steps.push(0u64)
     app.redo_ops.clear()
+    app.redo_steps.clear()
     app.dirty = true
     app.notice = ""
     app.notice_kind = 0u64
+}
+
+fn rotate_code(r: bloodshot.rotate.Rotation) -> u64 {
+    match r {
+        .Ccw => 1u64
+        .Half => 2u64
+        .Cw => 3u64
+    }
+}
+
+fn rotate_from_code(code: u64) -> bloodshot.rotate.Rotation {
+    match code {
+        1u64 => bloodshot.rotate.Rotation.Ccw
+        2u64 => bloodshot.rotate.Rotation.Half
+        _ => bloodshot.rotate.Rotation.Cw
+    }
+}
+
+fn rotate_history(mut history: Vec<Vec<bloodshot.markup.Op>>, w: u64, h: u64, r: bloodshot.rotate.Rotation) {
+    let i = 0u64
+    while (i < history.len()) {
+        bloodshot.rotate.rotate_ops(mut history[i], w, h, r)
+        i += 1u64
+    }
+}
+
+/// Rotates the base image and live annotations in place, keeping all history
+/// snapshots in the same coordinate space.
+fn apply_rotation(mut app: App, r: bloodshot.rotate.Rotation) needs { bloodshot.Host } {
+    let w = app.shot_w
+    let h = app.shot_h
+    if (w == 0u64 || h == 0u64) {
+        return
+    }
+    let nw = bloodshot.rotate.rotated_w(w, h, r)
+    let nh = bloodshot.rotate.rotated_h(w, h, r)
+    app.base_px = bloodshot.rotate.rotate_pixels(app.base_px, w, h, r)
+    bloodshot.rotate.rotate_ops(mut app.ops, w, h, r)
+    app.shot_w = nw
+    app.shot_h = nh
+    bloodshot.ui_app.upload_shot(mut app, app.base_px, nw, nh)
+    app.draft_active = false
+    app.dragging_text = false
+    app.drag_text_pushed = false
+    app.editing_text = false
+    app.text_input = ""
+    app.panning = false
+    app.zoom = 1.0
+    app.pan_x = 0.0
+    app.pan_y = 0.0
+    app.notice = ""
+    app.notice_kind = 0u64
+    app.clipboard_copied = false
+    app.clipboard_copied_until = 0u64
+}
+
+fn rotate_current(mut app: App, r: bloodshot.rotate.Rotation) needs { bloodshot.Host } {
+    bloodshot.ui_app.commit_text(mut app)
+    if (app.shot_path.is_empty() || app.shot_w == 0u64 || app.shot_h == 0u64 || app.base_px.len() == 0u64) {
+        return
+    }
+    let w = app.shot_w
+    let h = app.shot_h
+    app.undo_ops.push(app.ops.clone())
+    app.undo_steps.push(bloodshot.ui_app.rotate_code(bloodshot.rotate.Rotation.inverse(r)))
+    app.redo_ops.clear()
+    app.redo_steps.clear()
+    bloodshot.ui_app.rotate_history(mut app.undo_ops, w, h, r)
+    bloodshot.ui_app.apply_rotation(mut app, r)
+    app.dirty = true
+}
+
+/// Opens the custom color wheel for `target` (0 = stroke, 1 = text), seeded from its active color.
+pub fn open_color_picker(mut app: App, target: u64) {
+    let c = if (target == 0u64) { app.line_color } else { app.text_color }
+    let hsv = bloodshot.markup.rgba_hsv(c)
+    app.color_picker_target = target
+    app.color_picker_open = true
+    app.picker_h = hsv.h
+    app.picker_s = hsv.s
+    app.picker_v = hsv.v
+    app.picker_color = c
+    app.picker_hex = bloodshot.markup.Rgba.hex(c)
 }
 
 pub fn commit_text(mut app: App) {
@@ -451,6 +555,8 @@ fn show_capture(mut app: App, move img: bloodshot.model.RawImage, path: str, for
     app.ops.clear()
     app.undo_ops.clear()
     app.redo_ops.clear()
+    app.undo_steps.clear()
+    app.redo_steps.clear()
     app.draft_active = false
     app.dragging_text = false
     app.drag_text_pushed = false
@@ -463,6 +569,9 @@ fn show_capture(mut app: App, move img: bloodshot.model.RawImage, path: str, for
     app.panning = false
     app.delete_armed = false
     app.recent_open = false
+    app.color_picker_open = false
+    app.clipboard_copied = false
+    app.clipboard_copied_until = 0u64
     app.page = open_page
     bloodshot.ui_app.refresh_recent(mut app)
 }
@@ -479,6 +588,8 @@ fn flatten_current(app: App) -> Option<bloodshot.model.RawImage> needs { std.sys
 /// Copies the editor's current image (base plus markup) to the clipboard as PNG.
 pub fn copy_current(mut app: App) -> bool needs { std.sys.Fs, std.sys.Clock, bloodshot.Host } {
     bloodshot.ui_app.commit_text(mut app)
+    app.clipboard_copied = false
+    app.clipboard_copied_until = 0u64
     if (app.shot_path.is_empty() || app.base_px.len() == 0u64 || app.shot_w == 0u64) {
         bloodshot.ui_app.set_notice(mut app, 2u64, "No screenshot to copy yet")
         return false
@@ -488,6 +599,8 @@ pub fn copy_current(mut app: App) -> bool needs { std.sys.Fs, std.sys.Clock, blo
         return false
     }
     if (bloodshot.capture.copy_to_clipboard(img)) {
+        app.clipboard_copied = true
+        app.clipboard_copied_until = std.sys.Clock.now() + bloodshot.ui_app.CLIPBOARD_CHECK_DURATION_NS
         bloodshot.ui_app.set_notice(mut app, 1u64, "Copied to clipboard")
         return true
     }
@@ -544,6 +657,8 @@ fn clear_current(mut app: App) needs { bloodshot.Host } {
     app.ops.clear()
     app.undo_ops.clear()
     app.redo_ops.clear()
+    app.undo_steps.clear()
+    app.redo_steps.clear()
     app.draft_active = false
     app.dragging_text = false
     app.drag_text_pushed = false
@@ -556,6 +671,9 @@ fn clear_current(mut app: App) needs { bloodshot.Host } {
     app.panning = false
     app.delete_armed = false
     app.recent_open = true
+    app.color_picker_open = false
+    app.clipboard_copied = false
+    app.clipboard_copied_until = 0u64
 }
 
 /// Deletes the screenshot currently open in the viewer or editor.
@@ -804,6 +922,9 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
             app.tool = t
         }
+        .RotateImage(r) => {
+            bloodshot.ui_app.rotate_current(mut app, r)
+        }
         .LineColor(ix) => {
             app.line_color_ix = ix
             app.line_color = bloodshot.markup.palette_color(ix)
@@ -811,6 +932,52 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .TextColor(ix) => {
             app.text_color_ix = ix
             app.text_color = bloodshot.markup.palette_color(ix)
+        }
+        .CustomColorOpen(target) => {
+            bloodshot.ui_app.open_color_picker(mut app, target)
+        }
+        .CustomColorClose => {
+            app.color_picker_open = false
+        }
+        .CustomColorApply => {
+            if (bloodshot.markup.parse_hex(app.picker_hex) is .Some(c)) {
+                app.picker_color = c
+                if (app.color_picker_target == 0u64) {
+                    app.line_color = c
+                    app.line_color_ix = bloodshot.markup.CUSTOM_COLOR_IX
+                } else {
+                    app.text_color = c
+                    app.text_color_ix = bloodshot.markup.CUSTOM_COLOR_IX
+                }
+                app.color_picker_open = false
+            }
+        }
+        .PickerWheel(h, s) => {
+            if (app.color_picker_open) {
+                app.picker_h = if (std.f32.is_finite(h)) { std.f32.rem_euclid(h, 360.0) } else { 0.0 }
+                app.picker_s = bloodshot.util.clamp_f32(s, 0.0, 1.0)
+                app.picker_color = bloodshot.markup.hsv_color(app.picker_h, app.picker_s, app.picker_v)
+                app.picker_hex = bloodshot.markup.Rgba.hex(app.picker_color)
+            }
+        }
+        .PickerValue(v) => {
+            if (app.color_picker_open) {
+                app.picker_v = bloodshot.util.clamp_f32(v, 0.0, 1.0)
+                app.picker_color = bloodshot.markup.hsv_color(app.picker_h, app.picker_s, app.picker_v)
+                app.picker_hex = bloodshot.markup.Rgba.hex(app.picker_color)
+            }
+        }
+        .PickerHex(s) => {
+            if (app.color_picker_open) {
+                if (bloodshot.markup.parse_hex(s) is .Some(c)) {
+                    app.picker_color = c
+                    let hsv = bloodshot.markup.rgba_hsv(c)
+                    app.picker_h = hsv.h
+                    app.picker_s = hsv.s
+                    app.picker_v = hsv.v
+                }
+                app.picker_hex = s.clone()
+            }
         }
         .LineWidth(v) => {
             app.line_width = bloodshot.util.clamp_f32(v, 1.0, 30.0)
@@ -856,10 +1023,24 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .Undo => {
             bloodshot.ui_app.commit_text(mut app)
+            let step: Option<u64> = try { Option.Some(app.undo_steps.pop()?) } catch { std.NotFound { .. } => Option.None }
             let prev: Option<Vec<bloodshot.markup.Op>> = try { Option.Some(app.undo_ops.pop()?) } catch { std.NotFound { .. } => Option.None }
-            if (prev is .Some(old_ops)) {
-                app.redo_ops.push(app.ops.clone())
-                app.ops = move old_ops
+            if (step is .Some(code) && prev is .Some(old_ops)) {
+                if (code == 0u64) {
+                    app.redo_steps.push(0u64)
+                    app.redo_ops.push(app.ops.clone())
+                    app.ops = move old_ops
+                } else {
+                    let rot = bloodshot.ui_app.rotate_from_code(code)
+                    let inv = bloodshot.rotate.Rotation.inverse(rot)
+                    let w = app.shot_w
+                    let h = app.shot_h
+                    bloodshot.ui_app.apply_rotation(mut app, rot)
+                    bloodshot.ui_app.rotate_history(mut app.undo_ops, w, h, rot)
+                    bloodshot.ui_app.rotate_history(mut app.redo_ops, w, h, rot)
+                    app.redo_steps.push(bloodshot.ui_app.rotate_code(inv))
+                    app.redo_ops.push([])
+                }
                 app.dirty = true
                 app.notice = ""
                 app.notice_kind = 0u64
@@ -867,10 +1048,24 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .Redo => {
             bloodshot.ui_app.commit_text(mut app)
+            let step: Option<u64> = try { Option.Some(app.redo_steps.pop()?) } catch { std.NotFound { .. } => Option.None }
             let next: Option<Vec<bloodshot.markup.Op>> = try { Option.Some(app.redo_ops.pop()?) } catch { std.NotFound { .. } => Option.None }
-            if (next is .Some(new_ops)) {
-                app.undo_ops.push(app.ops.clone())
-                app.ops = move new_ops
+            if (step is .Some(code) && next is .Some(new_ops)) {
+                if (code == 0u64) {
+                    app.undo_steps.push(0u64)
+                    app.undo_ops.push(app.ops.clone())
+                    app.ops = move new_ops
+                } else {
+                    let rot = bloodshot.ui_app.rotate_from_code(code)
+                    let inv = bloodshot.rotate.Rotation.inverse(rot)
+                    let w = app.shot_w
+                    let h = app.shot_h
+                    bloodshot.ui_app.apply_rotation(mut app, rot)
+                    bloodshot.ui_app.rotate_history(mut app.undo_ops, w, h, rot)
+                    bloodshot.ui_app.rotate_history(mut app.redo_ops, w, h, rot)
+                    app.undo_steps.push(bloodshot.ui_app.rotate_code(inv))
+                    app.undo_ops.push([])
+                }
                 app.dirty = true
                 app.notice = ""
                 app.notice_kind = 0u64
@@ -1124,6 +1319,11 @@ pub fn poll_host(mut app: App) -> bool needs { std.sys.Host, std.sys.Fs, std.sys
         bloodshot.ui_app.clear_notice(mut app)
         notice_changed = true
     }
+    if (app.clipboard_copied && std.sys.Clock.now() >= app.clipboard_copied_until) {
+        app.clipboard_copied = false
+        app.clipboard_copied_until = 0u64
+        notice_changed = true
+    }
     let ev = bloodshot.Host.poll_event()
     if (ev == bloodshot.EV_NONE) {
         return notice_changed
@@ -1201,5 +1401,5 @@ pub fn poll_host(mut app: App) -> bool needs { std.sys.Host, std.sys.Fs, std.sys
         bloodshot.Host.show(1u64)
         return true
     }
-    false
+    notice_changed
 }

@@ -21,6 +21,38 @@ test "palette is eight distinct colors" {
     assert bloodshot.markup.palette_color(99u64) == p[0u64]
     assert p[0u64] != p[1u64]
     assert p[7u64] == bloodshot.markup.Rgba.srgb(57u8, 208u8, 216u8)
+    assert bloodshot.markup.CUSTOM_COLOR_IX == bloodshot.markup.COLOR_COUNT
+}
+
+test "hex colors parse and format" {
+    let red = bloodshot.markup.Rgba.srgb(229u8, 72u8, 77u8)
+    assert red.hex() == "#E5484D"
+    assert bloodshot.markup.parse_hex("#E5484D").unwrap_or(bloodshot.markup.Rgba {}) == red
+    assert bloodshot.markup.parse_hex("  e5484d ").unwrap_or(bloodshot.markup.Rgba {}) == red
+    assert bloodshot.markup.parse_hex("#abc123").unwrap_or(bloodshot.markup.Rgba {}) == bloodshot.markup.Rgba.srgb(171u8, 193u8, 35u8)
+    assert bloodshot.markup.parse_hex("#E5484") is .None
+    assert bloodshot.markup.parse_hex("E5484D00") is .None
+    assert bloodshot.markup.parse_hex("#GG548D") is .None
+    assert bloodshot.markup.parse_hex("") is .None
+}
+
+test "hsv wheel converts to sRGB and back" {
+    assert bloodshot.markup.hsv_color(0.0, 1.0, 1.0) == bloodshot.markup.Rgba.srgb(255u8, 0u8, 0u8)
+    assert bloodshot.markup.hsv_color(120.0, 1.0, 1.0) == bloodshot.markup.Rgba.srgb(0u8, 255u8, 0u8)
+    assert bloodshot.markup.hsv_color(240.0, 1.0, 1.0) == bloodshot.markup.Rgba.srgb(0u8, 0u8, 255u8)
+    assert bloodshot.markup.hsv_color(360.0, 1.0, 1.0) == bloodshot.markup.Rgba.srgb(255u8, 0u8, 0u8)
+    assert bloodshot.markup.hsv_color(0.0, 0.0, 1.0) == bloodshot.markup.Rgba.srgb(255u8, 255u8, 255u8)
+    assert bloodshot.markup.hsv_color(0.0, 1.0, 0.0) == bloodshot.markup.Rgba.srgb(0u8, 0u8, 0u8)
+    let red = bloodshot.markup.rgba_hsv(bloodshot.markup.Rgba.srgb(255u8, 0u8, 0u8))
+    assert red.h == 0.0 && red.s == 1.0 && red.v == 1.0
+    let white = bloodshot.markup.rgba_hsv(bloodshot.markup.Rgba.srgb(255u8, 255u8, 255u8))
+    assert white.h == 0.0 && white.s == 0.0 && white.v == 1.0
+    let picked = bloodshot.markup.hsv_color(205.0, 0.65, 0.8)
+    let back = bloodshot.markup.rgba_hsv(picked)
+    assert std.f32.abs(back.h - 205.0) < 1.0
+    assert std.f32.abs(back.s - 0.65) < 0.02
+    assert std.f32.abs(back.v - 0.8) < 0.02
+    assert bloodshot.markup.hsv_color(back.h, back.s, back.v) == picked
 }
 
 test "encode script emits stroke lines and hex text" {

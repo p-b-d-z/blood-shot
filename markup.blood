@@ -100,6 +100,142 @@ pub struct Op {
 }
 
 pub const COLOR_COUNT: u64 = 8u64
+pub const CUSTOM_COLOR_IX: u64 = 8u64
+
+@derive(Copy, Eq, Show)
+pub struct Hsv {
+    pub h: f32 = 0.0
+    pub s: f32 = 0.0
+    pub v: f32 = 0.0
+}
+
+fn clamp01(v: f32) -> f32 {
+    if (!std.f32.is_finite(v) || v <= 0.0) {
+        0.0
+    } else if (v >= 1.0) {
+        1.0
+    } else {
+        v
+    }
+}
+
+/// Formats an RGBA color as uppercase `#RRGGBB` (alpha is not included).
+pub fn Rgba.hex(c: Rgba) -> str {
+    let out = "#"
+    std.text.push_hex_u64_upper(mut out, c.r.to_u64(), 2u64)
+    std.text.push_hex_u64_upper(mut out, c.g.to_u64(), 2u64)
+    std.text.push_hex_u64_upper(mut out, c.b.to_u64(), 2u64)
+    out
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    if (b >= '0' && b <= '9') {
+        return .Some(b - '0')
+    }
+    if (b >= 'a' && b <= 'f') {
+        return .Some(b - 'a' + 10u8)
+    }
+    if (b >= 'A' && b <= 'F') {
+        return .Some(b - 'A' + 10u8)
+    }
+    .None
+}
+
+/// Parses `#RRGGBB` or `RRGGBB` (surrounding whitespace ignored); returns `.None` on any other input.
+pub fn parse_hex(s: str) -> Option<bloodshot.markup.Rgba> {
+    let t = s.trim()
+    let len = t.len()
+    if (len != 6u64 && len != 7u64) {
+        return .None
+    }
+    let base = if (len == 7u64) {
+        if (t.byte(0u64) != '#') {
+            return .None
+        }
+        1u64
+    } else {
+        0u64
+    }
+    let .Some(r0) = bloodshot.markup.hex_nibble(t.byte(base)) else { return .None }
+    let .Some(r1) = bloodshot.markup.hex_nibble(t.byte(base + 1u64)) else { return .None }
+    let .Some(g0) = bloodshot.markup.hex_nibble(t.byte(base + 2u64)) else { return .None }
+    let .Some(g1) = bloodshot.markup.hex_nibble(t.byte(base + 3u64)) else { return .None }
+    let .Some(b0) = bloodshot.markup.hex_nibble(t.byte(base + 4u64)) else { return .None }
+    let .Some(b1) = bloodshot.markup.hex_nibble(t.byte(base + 5u64)) else { return .None }
+    .Some(bloodshot.markup.Rgba.srgb((r0 << 4u8) | r1, (g0 << 4u8) | g1, (b0 << 4u8) | b1))
+}
+
+fn channel_u8(v: f32) -> u8 {
+    (bloodshot.markup.clamp01(v) * 255.0 + 0.5).to_u8()
+}
+
+/// Converts HSV (`h` in degrees, `s` and `v` in 0..1) to opaque sRGB.
+pub fn hsv_color(h_deg: f32, s_in: f32, v_in: f32) -> bloodshot.markup.Rgba {
+    let h = if (std.f32.is_finite(h_deg)) { std.f32.rem_euclid(h_deg, 360.0) } else { 0.0 }
+    let s = bloodshot.markup.clamp01(s_in)
+    let val = bloodshot.markup.clamp01(v_in)
+    let chroma = val * s
+    let hp = h / 60.0
+    let x = chroma * (1.0 - std.f32.abs(std.f32.rem_euclid(hp, 2.0) - 1.0))
+    let m = val - chroma
+    let sector = std.f32.floor(hp).to_i64()
+    let r1 = 0.0
+    let g1 = 0.0
+    let b1 = 0.0
+    if (sector == 0i64) {
+        r1 = chroma
+        g1 = x
+    } else if (sector == 1i64) {
+        r1 = x
+        g1 = chroma
+    } else if (sector == 2i64) {
+        g1 = chroma
+        b1 = x
+    } else if (sector == 3i64) {
+        g1 = x
+        b1 = chroma
+    } else if (sector == 4i64) {
+        r1 = x
+        b1 = chroma
+    } else {
+        r1 = chroma
+        b1 = x
+    }
+    bloodshot.markup.Rgba.srgb(
+        bloodshot.markup.channel_u8(r1 + m),
+        bloodshot.markup.channel_u8(g1 + m),
+        bloodshot.markup.channel_u8(b1 + m),
+    )
+}
+
+/// Converts an opaque sRGB color to HSV (`h` in 0..360, `s` and `v` in 0..1).
+pub fn rgba_hsv(c: bloodshot.markup.Rgba) -> bloodshot.markup.Hsv {
+    let r = c.r.to_f32() / 255.0
+    let g = c.g.to_f32() / 255.0
+    let b = c.b.to_f32() / 255.0
+    let mx = std.f32.max(r, std.f32.max(g, b))
+    let mn = std.f32.min(r, std.f32.min(g, b))
+    let delta = mx - mn
+    let val = mx
+    let s = if (mx <= 0.0) { 0.0 } else { delta / mx }
+    let h = 0.0
+    if (delta > 0.0) {
+        if (mx == r) {
+            h = 60.0 * ((g - b) / delta)
+        } else if (mx == g) {
+            h = 60.0 * ((b - r) / delta + 2.0)
+        } else {
+            h = 60.0 * ((r - g) / delta + 4.0)
+        }
+        if (h < 0.0) {
+            h += 360.0
+        }
+        if (h >= 360.0) {
+            h -= 360.0
+        }
+    }
+    bloodshot.markup.Hsv { h, s, v: val }
+}
 
 pub fn palette() -> [bloodshot.markup.Rgba; 8] {
     [

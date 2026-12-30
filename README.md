@@ -52,8 +52,11 @@ highlighter, and text - themed in Blood's dark palette with
   when zoomed):
   - Pen (freehand), Line, Arrow, Rectangle, Ellipse, Marker (translucent highlighter),
     Text.
-  - 8-color palette for strokes and text separately, stroke-width slider (1-30 px),
+  - 8-color palette for strokes and text separately plus a custom-color wheel at the end
+    (hue/saturation wheel, brightness bar, hex input), stroke-width slider (1-30 px),
     text size slider (12-120 px), four text fonts (Blood Mono, Sans, Serif, Mono).
+  - Shift card rotates the screenshot and its markup left 90 degrees, 180 degrees, or
+    right 90 degrees; rotation joins the Undo/Redo history.
   - Live text preview on the image, Undo/Redo (60-step history), Clear, Save,
     Save copy (`_edited` suffix), Open folder, Hide to tray.
   - `Ctrl+S` save, `Ctrl+Z` undo, `Ctrl+Shift+Z` redo; `Enter` places text, `Esc`

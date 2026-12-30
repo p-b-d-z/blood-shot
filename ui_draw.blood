@@ -9,6 +9,12 @@ const THUMB_BOX_W: f32 = 56.0
 const THUMB_BOX_H: f32 = 38.0
 const TOPBAR_H: f32 = 72.0
 const NOTICE_H: f32 = 58.0
+const WHEEL_SIZE: f32 = 180.0
+const WHEEL_RADIUS: f32 = 80.0
+const WHEEL_WEDGES: u64 = 72u64
+const VALUE_BAR_W: f32 = 288.0
+const VALUE_BAR_H: f32 = 20.0
+const TAU_F32: f32 = 6.2831855
 
 // ── palette ──────────────────────────────────────────────────────────────────
 
@@ -42,6 +48,15 @@ fn ico(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, id: ui.ImageId, pt: f32) 
 fn minf(a: f32, b: f32) -> f32 { if (a < b) { a } else { b } }
 fn maxf(a: f32, b: f32) -> f32 { if (a > b) { a } else { b } }
 fn absf(a: f32) -> f32 { if (a < 0.0) { 0.0 - a } else { a } }
+fn clamp01(v: f32) -> f32 {
+    if (!std.f32.is_finite(v) || v <= 0.0) {
+        0.0
+    } else if (v >= 1.0) {
+        1.0
+    } else {
+        v
+    }
+}
 
 // ── primitives ───────────────────────────────────────────────────────────────
 
@@ -955,8 +970,9 @@ fn draw_file_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg
             let save_label = if (app.dirty) { "Save" } else { "Saved" }
             let save_icon = if (app.dirty) { app.icons.save } else { app.icons.check }
             action_button_sized(mut v, "save", save_label, save_icon, save_kind, !app.dirty, .Fill, bloodshot.ui_app.Msg.Save)
-            action_button_sized(mut v, "copy", "Save copy", app.icons.copy, 1u64, false, .Fill, bloodshot.ui_app.Msg.SaveCopy)
-            action_icon_button(mut v, "copy-clipboard", app.icons.copy, false, bloodshot.ui_app.Msg.CopyClipboard)
+            action_button_sized(mut v, "copy", "Save copy", app.icons.copy, 1u64, false, .Hug, bloodshot.ui_app.Msg.SaveCopy)
+            let clipboard_icon = if (app.clipboard_copied) { app.icons.clipboard_check } else { app.icons.clipboard }
+            action_icon_button(mut v, "copy-clipboard", clipboard_icon, false, bloodshot.ui_app.Msg.CopyClipboard)
         }
     }
 }
@@ -1037,6 +1053,85 @@ fn color_swatch(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, c: bloodshot.mar
     v.on_click(move msg)
 }
 
+fn paint_wheel_wedges(mut c: ui.canvas.Ctx, cx: f32, cy: f32, radius: f32, val: f32, wedges: u64) {
+    let count = if (wedges == 0u64) { 1u64 } else { wedges }
+    let value = bloodshot.ui_draw.clamp01(val)
+    let grey = (value * 255.0 + 0.5).to_u8()
+    let center = ui.canvas.Pt.new(cx, cy)
+    let center_ink = ui.Color.srgb(grey, grey, grey, 1.0)
+    let i = 0u64
+    while (i < count) {
+        let a0 = TAU_F32 * i.to_f32() / count.to_f32()
+        let a1 = TAU_F32 * (i + 1u64).to_f32() / count.to_f32()
+        let h0 = 360.0 * i.to_f32() / count.to_f32()
+        let h1 = 360.0 * (i + 1u64).to_f32() / count.to_f32()
+        let p0 = ui.canvas.Pt.new(cx + radius * std.f32.cos(a0), cy + radius * std.f32.sin(a0))
+        let p1 = ui.canvas.Pt.new(cx + radius * std.f32.cos(a1), cy + radius * std.f32.sin(a1))
+        let ink0 = bloodshot.ui_draw.ui_ink(bloodshot.markup.hsv_color(h0, 1.0, value))
+        let ink1 = bloodshot.ui_draw.ui_ink(bloodshot.markup.hsv_color(h1, 1.0, value))
+        c.tri(center, p0, p1, center_ink, ink0, ink1, 0u32)
+        i += 1u64
+    }
+}
+
+fn paint_picker_wheel(h_deg: f32, s: f32, val: f32, mut c: ui.canvas.Ctx) {
+    let cx = WHEEL_SIZE * 0.5
+    let cy = WHEEL_SIZE * 0.5
+    bloodshot.ui_draw.paint_wheel_wedges(mut c, cx, cy, WHEEL_RADIUS, val, WHEEL_WEDGES)
+    let angle = h_deg * TAU_F32 / 360.0
+    let dist = bloodshot.ui_draw.clamp01(s) * WHEEL_RADIUS
+    let marker = ui.canvas.Pt.new(cx + std.f32.cos(angle) * dist, cy + std.f32.sin(angle) * dist)
+    let rim = ui.canvas.StrokeStyle { width: 4.0, ink: ui.Color.srgb(9u8, 10u8, 14u8, 1.0), caps: ui.CAP_ROUND }
+    c.arc(marker, 6.0, 0.0, TAU_F32, rim)
+    let inner = ui.canvas.StrokeStyle { width: 2.5, ink: ui.Color.srgb(255u8, 255u8, 255u8, 1.0), caps: ui.CAP_ROUND }
+    c.arc(marker, 5.5, 0.0, TAU_F32, inner)
+}
+
+fn paint_value_bar(h_deg: f32, s: f32, val: f32, mut c: ui.canvas.Ctx) {
+    let steps: u64 = 32u64
+    let i = 0u64
+    while (i < steps) {
+        let t0 = i.to_f32() / steps.to_f32()
+        let t1 = (i + 1u64).to_f32() / steps.to_f32()
+        let x0 = VALUE_BAR_W * t0
+        let x1 = VALUE_BAR_W * t1
+        let ink0 = bloodshot.ui_draw.ui_ink(bloodshot.markup.hsv_color(h_deg, s, t0))
+        let ink1 = bloodshot.ui_draw.ui_ink(bloodshot.markup.hsv_color(h_deg, s, t1))
+        let a = ui.canvas.Pt.new(x0, 0.0)
+        let b = ui.canvas.Pt.new(x1, 0.0)
+        let d = ui.canvas.Pt.new(x1, VALUE_BAR_H)
+        let e = ui.canvas.Pt.new(x0, VALUE_BAR_H)
+        c.tri(a, b, d, ink0, ink1, ink1, 0u32)
+        c.tri(a, d, e, ink0, ink1, ink0, 0u32)
+        i += 1u64
+    }
+    let mx = bloodshot.ui_draw.clamp01(val) * VALUE_BAR_W
+    let top = ui.canvas.Pt.new(mx, 1.0)
+    let bottom = ui.canvas.Pt.new(mx, VALUE_BAR_H - 1.0)
+    let dark = ui.canvas.StrokeStyle { width: 4.5, ink: ui.Color.srgb(9u8, 10u8, 14u8, 1.0), caps: ui.CAP_ROUND }
+    c.line(top, bottom, dark)
+    let white = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.srgb(255u8, 255u8, 255u8, 1.0), caps: ui.CAP_ROUND }
+    c.line(top, bottom, white)
+}
+
+fn custom_color_swatch(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, c: bloodshot.markup.Rgba, selected: bool, move msg: bloodshot.ui_app.Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if (selected) { ui_ink(c) } else { c_surface2() })
+        radius: 12.0
+        corners: .Circle
+        border_w: if (selected) { 2.0 } else { 1.0 }
+        border: .Some(if (selected) { c_text() } else { c_border() })
+    })
+    v.stack(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        if (!selected) {
+            v.canvas("wheel", ui.Size { w: 24.0, h: 24.0 }) { mut c, _ =>
+                bloodshot.ui_draw.paint_wheel_wedges(mut c, 12.0, 12.0, 10.5, 1.0, 24u64)
+            }
+        }
+    }
+}
+
 fn draw_options_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
     let is_text = bloodshot.markup.Tool.is_text(app.tool)
     card(mut v, "options-card", 8.0) { mut v =>
@@ -1065,6 +1160,8 @@ fn draw_options_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.
                     let col = bloodshot.markup.palette_color(i)
                     color_swatch(mut v, "tsw-$i", col, app.text_color_ix == i, bloodshot.ui_app.Msg.TextColor(i))
                 }
+                let custom_on = app.text_color_ix == bloodshot.markup.CUSTOM_COLOR_IX
+                custom_color_swatch(mut v, "tsw-custom", app.text_color, custom_on, bloodshot.ui_app.Msg.CustomColorOpen(1u64))
             }
         } else {
             label_caps(mut v, "sc-label", "STROKE COLOR")
@@ -1073,6 +1170,8 @@ fn draw_options_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.
                     let col = bloodshot.markup.palette_color(i)
                     color_swatch(mut v, "sw-$i", col, app.line_color_ix == i, bloodshot.ui_app.Msg.LineColor(i))
                 }
+                let custom_on = app.line_color_ix == bloodshot.markup.CUSTOM_COLOR_IX
+                custom_color_swatch(mut v, "sw-custom", app.line_color, custom_on, bloodshot.ui_app.Msg.CustomColorOpen(0u64))
             }
             v.row("lw-row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
                 v.text("k", "Width", v.style(ui.Style { color: .Some(c_muted()), font: fpt(11.0) }))
@@ -1080,6 +1179,35 @@ fn draw_options_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.
             }
             ui.kit.slider(mut v, "line-width", "Stroke width", app.line_width, ui.kit.SliderSpec { min: 1.0, max: 30.0, step: 1.0, width: 232.0 }, .Dark, { x => bloodshot.ui_app.Msg.LineWidth(x) })
             v.text("tool-hint", bloodshot.ui_draw.tool_hint(app.tool), v.style(ui.Style { color: .Some(c_muted()), font: fpt(10.5) }))
+        }
+    }
+}
+
+fn rotate_button(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, label: str, icon: ui.ImageId, move msg: bloodshot.ui_app.Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_surface2())
+        hover_bg: .Some(c_surface3())
+        pressed_bg: .Some(c_accent_bg())
+        radius: 10.0
+        border_w: 1.0
+        border: .Some(c_border())
+        pad: ui.Insets.xy(8.0, 10.0)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        ico(mut v, "i", icon, 22.0)
+        v.text("t", label, v.style(ui.Style { color: .Some(c_text()), font: fpt(11.0) }))
+    }
+}
+
+fn draw_rotate_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
+    card(mut v, "rotate-card", 8.0) { mut v =>
+        heading(mut v, "rh", app.icons.repeat, "Shift")
+        label_caps(mut v, "rotate-label", "ROTATE")
+        v.row("rotate-row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            rotate_button(mut v, "rotate-ccw", "90", app.icons.rotate_ccw, bloodshot.ui_app.Msg.RotateImage(bloodshot.rotate.Rotation.Ccw))
+            rotate_button(mut v, "rotate-half", "180", app.icons.rotate_180, bloodshot.ui_app.Msg.RotateImage(bloodshot.rotate.Rotation.Half))
+            rotate_button(mut v, "rotate-cw", "90", app.icons.rotate_cw, bloodshot.ui_app.Msg.RotateImage(bloodshot.rotate.Rotation.Cw))
         }
     }
 }
@@ -1132,6 +1260,7 @@ fn draw_edit_sidebar(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.
         bloodshot.ui_draw.draw_file_card(app, mut v)
         bloodshot.ui_draw.draw_tools_card(app, mut v)
         bloodshot.ui_draw.draw_options_card(app, mut v)
+        bloodshot.ui_draw.draw_rotate_card(app, mut v)
     }
 }
 
@@ -1275,31 +1404,151 @@ fn draw_settings(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>
     }
 }
 
+fn draw_color_picker(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.58))
+    })
+    v.stack("color-picker", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        v.on_click(bloodshot.ui_app.Msg.CustomColorClose)
+        v.decorative()
+        v.col("picker-center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let panel_st = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(c_surface())
+                radius: 16.0
+                border_w: 1.0
+                border: .Some(c_border())
+                pad: ui.Insets.all(18.0)
+                shadow_blur: 18.0
+                shadow_dy: 8.0
+                shadow_alpha: 0.35
+            })
+            v.col("picker-panel", ui.Box { w: .Fixed { pt: 324.0 }, h: .Hug, gap: 10.0, style: panel_st }) { mut v =>
+                v.describe_dialog()
+                v.key(ui.KeyIn.Escape, ui.Mods {}, bloodshot.ui_app.Msg.CustomColorClose)
+                v.key(ui.KeyIn.Enter, ui.Mods {}, bloodshot.ui_app.Msg.CustomColorApply)
+                v.row("picker-head", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    ico(mut v, "i", app.icons.palette, 17.0)
+                    v.text_box("t", "Custom color", .Fill, .Hug, v.style(ui.Style { color: .Some(c_text()), font: fpt(15.0) }))
+                    zoom_icon_button(mut v, "picker-close", app.icons.x, false, bloodshot.ui_app.Msg.CustomColorClose)
+                }
+                v.row("wheel-row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                    let wheel_st = v.style(ui.Style {
+                        bg: .Some(c_surface2())
+                        radius: WHEEL_SIZE * 0.5
+                        corners: .Circle
+                        border_w: 1.0
+                        border: .Some(c_border())
+                    })
+                    v.stack("wheel", ui.Box { w: .Fixed { pt: WHEEL_SIZE }, h: .Fixed { pt: WHEEL_SIZE }, style: wheel_st }) { mut v =>
+                        v.canvas("wheel-paint", ui.Size { w: WHEEL_SIZE, h: WHEEL_SIZE }) { mut c, _ =>
+                            bloodshot.ui_draw.paint_picker_wheel(app.picker_h, app.picker_s, app.picker_v, mut c)
+                        }
+                        v.on_drag(|ev: ui.DragEvent| -> Option<bloodshot.ui_app.Msg> {
+                            if (ev.kind is .Cancel || ev.kind is .End) {
+                                return .None
+                            }
+                            let cx = ev.rect.x + ev.rect.w * 0.5
+                            let cy = ev.rect.y + ev.rect.h * 0.5
+                            let dx = ev.x - cx
+                            let dy = ev.y - cy
+                            let dist = std.f32.sqrt(dx * dx + dy * dy)
+                            let sat = bloodshot.ui_draw.clamp01(dist / WHEEL_RADIUS)
+                            let deg = std.f32.atan2(dy, dx) * 180.0 / 3.1415927
+                            if (deg < 0.0) {
+                                deg += 360.0
+                            }
+                            .Some(bloodshot.ui_app.Msg.PickerWheel(deg, sat))
+                        })
+                    }
+                }
+                v.row("bright-row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("k", "Brightness", v.style(ui.Style { color: .Some(c_muted()), font: fpt(11.0) }))
+                    v.text("v", "${std.f32.round(app.picker_v * 100.0).to_u64()}%", v.style(ui.Style { color: .Some(c_accent2()), font: fpt(11.0) }))
+                }
+                let bar_st = v.style(ui.Style {
+                    bg: .Some(c_surface2())
+                    radius: VALUE_BAR_H * 0.5
+                    corners: .Capsule
+                    border_w: 1.0
+                    border: .Some(c_border())
+                    clip_children: true
+                })
+                v.stack("value-bar", ui.Box { w: .Fixed { pt: VALUE_BAR_W }, h: .Fixed { pt: VALUE_BAR_H }, style: bar_st }) { mut v =>
+                    v.canvas("value-bar-paint", ui.Size { w: VALUE_BAR_W, h: VALUE_BAR_H }) { mut c, _ =>
+                        bloodshot.ui_draw.paint_value_bar(app.picker_h, app.picker_s, app.picker_v, mut c)
+                    }
+                    v.on_drag(|ev: ui.DragEvent| -> Option<bloodshot.ui_app.Msg> {
+                        if (ev.kind is .Cancel || ev.kind is .End) {
+                            return .None
+                        }
+                        let ratio = if (ev.rect.w > 0.0) { (ev.x - ev.rect.x) / ev.rect.w } else { 0.0 }
+                        .Some(bloodshot.ui_app.Msg.PickerValue(bloodshot.ui_draw.clamp01(ratio)))
+                    })
+                }
+                label_caps(mut v, "hex-label", "HEX COLOR")
+                v.row("hex-row", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                    let preview_st = v.style(ui.Style {
+                        bg: .Some(bloodshot.ui_draw.ui_ink(app.picker_color))
+                        radius: 17.0
+                        corners: .Circle
+                        border_w: 1.0
+                        border: .Some(c_border())
+                    })
+                    v.rect("preview", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, style: preview_st })
+                    v.field("picker-hex", "#RRGGBB", app.picker_hex, field_spec(mut v), { move s => bloodshot.ui_app.Msg.PickerHex(s) })
+                }
+                let hex_ok = bloodshot.markup.parse_hex(app.picker_hex).is_some()
+                let hex_hint = if (hex_ok) {
+                    "Enter a 6-digit hex color, e.g. #FF8A8F."
+                } else {
+                    "Type 6 hex digits (0-9, A-F), or pick from the wheel."
+                }
+                v.text("hex-hint", hex_hint, v.style(ui.Style {
+                    color: .Some(if (hex_ok) { c_muted() } else { c_accent2() })
+                    font: fpt(10.4)
+                }))
+                v.row("picker-actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    action_button_sized(mut v, "picker-cancel", "Cancel", ui.ImageId.none(), 1u64, false, .Fill, bloodshot.ui_app.Msg.CustomColorClose)
+                    action_button_sized(mut v, "picker-apply", "Use color", app.icons.check, 0u64, !hex_ok, .Fill, bloodshot.ui_app.Msg.CustomColorApply)
+                }
+            }
+        }
+    }
+}
+
 // ── entry ────────────────────────────────────────────────────────────────────
 
 pub fn draw_app(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
     let root = v.style(ui.Style { bg: .Some(c_bg()) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
-        v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.Save)
-        v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.Undo)
-        v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, bloodshot.ui_app.Msg.Redo)
-        v.key(ui.KeyIn.Char { ch: '=' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.ZoomIn)
-        v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.ZoomIn)
-        v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods { cmd: true, shift: true }, bloodshot.ui_app.Msg.ZoomIn)
-        v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.ZoomOut)
-        v.key(ui.KeyIn.Char { ch: '0' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.ZoomReset)
-        if (app.page is bloodshot.ui_app.Page.Viewer) {
-            v.key(ui.KeyIn.Down, ui.Mods {}, bloodshot.ui_app.Msg.ViewerStep(1i64))
-            v.key(ui.KeyIn.Right, ui.Mods {}, bloodshot.ui_app.Msg.ViewerStep(1i64))
-            v.key(ui.KeyIn.Up, ui.Mods {}, bloodshot.ui_app.Msg.ViewerStep(-1i64))
-            v.key(ui.KeyIn.Left, ui.Mods {}, bloodshot.ui_app.Msg.ViewerStep(-1i64))
-        }
-        if (app.editing_text) {
-            v.key(ui.KeyIn.Enter, ui.Mods {}, bloodshot.ui_app.Msg.TextCommit)
-            v.key(ui.KeyIn.Escape, ui.Mods {}, bloodshot.ui_app.Msg.TextCancel)
-        }
-        if (app.recording_hotkey) {
-            v.key(ui.KeyIn.Escape, ui.Mods {}, bloodshot.ui_app.Msg.HotkeyCancel)
+        if (!app.color_picker_open) {
+            v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.Save)
+            v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.Undo)
+            v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, bloodshot.ui_app.Msg.Redo)
+            v.key(ui.KeyIn.Char { ch: '=' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.ZoomIn)
+            v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.ZoomIn)
+            v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods { cmd: true, shift: true }, bloodshot.ui_app.Msg.ZoomIn)
+            v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.ZoomOut)
+            v.key(ui.KeyIn.Char { ch: '0' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.ZoomReset)
+            if (app.page is bloodshot.ui_app.Page.Viewer) {
+                v.key(ui.KeyIn.Down, ui.Mods {}, bloodshot.ui_app.Msg.ViewerStep(1i64))
+                v.key(ui.KeyIn.Right, ui.Mods {}, bloodshot.ui_app.Msg.ViewerStep(1i64))
+                v.key(ui.KeyIn.Up, ui.Mods {}, bloodshot.ui_app.Msg.ViewerStep(-1i64))
+                v.key(ui.KeyIn.Left, ui.Mods {}, bloodshot.ui_app.Msg.ViewerStep(-1i64))
+            }
+            if (app.editing_text) {
+                v.key(ui.KeyIn.Enter, ui.Mods {}, bloodshot.ui_app.Msg.TextCommit)
+                v.key(ui.KeyIn.Escape, ui.Mods {}, bloodshot.ui_app.Msg.TextCancel)
+            }
+            if (app.recording_hotkey) {
+                v.key(ui.KeyIn.Escape, ui.Mods {}, bloodshot.ui_app.Msg.HotkeyCancel)
+            }
         }
         v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
             bloodshot.ui_draw.draw_sidebar(app, mut v)
@@ -1314,6 +1563,9 @@ pub fn draw_app(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>)
                     bloodshot.ui_draw.draw_view_only(app, mut v)
                 }
             }
+        }
+        if (app.color_picker_open) {
+            bloodshot.ui_draw.draw_color_picker(app, mut v)
         }
     }
 }

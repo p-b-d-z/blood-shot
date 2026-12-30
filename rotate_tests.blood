@@ -1,0 +1,127 @@
+/// Quarter-turn pixel, operation and undo-history rotation tests.
+namespace bloodshot.rotate_tests
+
+fn pixel_image() -> bloodshot.model.RawImage {
+    // 3x2 image: each pixel is (R = x * 40, G = y * 80, B = index * 10).
+    let px: Vec<u8> = []
+    for y in 0..2u64 {
+        for x in 0..3u64 {
+            px.push((x * 40u64).to_u8())
+            px.push((y * 80u64).to_u8())
+            px.push(((y * 3u64 + x) * 10u64).to_u8())
+            px.push(255u8)
+        }
+    }
+    bloodshot.model.RawImage { w: 3u64, h: 2u64, pixels: px }
+}
+
+fn rotate_img(img: bloodshot.model.RawImage, r: bloodshot.rotate.Rotation) -> bloodshot.model.RawImage {
+    bloodshot.model.RawImage {
+        w: bloodshot.rotate.rotated_w(img.w, img.h, r)
+        h: bloodshot.rotate.rotated_h(img.w, img.h, r)
+        pixels: bloodshot.rotate.rotate_pixels(img.pixels, img.w, img.h, r)
+    }
+}
+
+fn px_at(img: bloodshot.model.RawImage, x: u64, y: u64) -> (u8, u8, u8) {
+    let at = (y * img.w + x) * 4u64
+    (img.pixels[at], img.pixels[at + 1u64], img.pixels[at + 2u64])
+}
+
+test "quarter turns rotate pixels and swap dimensions" {
+    let img = pixel_image()
+    // Original: (0,0)=0, (1,0)=40, (2,0)=80; (0,1)=100, (1,1)=140, (2,1)=180.
+    let cw = rotate_img(img, .Cw)
+    assert cw.w == 2u64 && cw.h == 3u64
+    assert cw.pixels.len() == 24u64
+    assert px_at(cw, 0u64, 0u64) == (0u8, 80u8, 30u8)
+    assert px_at(cw, 1u64, 0u64) == (0u8, 0u8, 0u8)
+    assert px_at(cw, 0u64, 1u64) == (40u8, 80u8, 40u8)
+    assert px_at(cw, 1u64, 1u64) == (40u8, 0u8, 10u8)
+    assert px_at(cw, 0u64, 2u64) == (80u8, 80u8, 50u8)
+    assert px_at(cw, 1u64, 2u64) == (80u8, 0u8, 20u8)
+
+    let ccw = rotate_img(pixel_image(), .Ccw)
+    assert ccw.w == 2u64 && ccw.h == 3u64
+    assert px_at(ccw, 0u64, 0u64) == (80u8, 0u8, 20u8)
+    assert px_at(ccw, 1u64, 0u64) == (80u8, 80u8, 50u8)
+    assert px_at(ccw, 0u64, 2u64) == (0u8, 0u8, 0u8)
+    assert px_at(ccw, 1u64, 2u64) == (0u8, 80u8, 30u8)
+
+    let half = rotate_img(pixel_image(), .Half)
+    assert half.w == 3u64 && half.h == 2u64
+    assert px_at(half, 0u64, 0u64) == (80u8, 80u8, 50u8)
+    assert px_at(half, 2u64, 0u64) == (0u8, 80u8, 30u8)
+    assert px_at(half, 0u64, 1u64) == (80u8, 0u8, 20u8)
+    assert px_at(half, 2u64, 1u64) == (0u8, 0u8, 0u8)
+}
+
+test "rotations compose to identity and inverse turns restore pixels" {
+    let original = pixel_image()
+    let back = rotate_img(rotate_img(original, .Cw), .Ccw)
+    assert back.w == 3u64 && back.h == 2u64
+    assert back.pixels == original.pixels
+    let round = rotate_img(
+        rotate_img(
+            rotate_img(rotate_img(original, .Cw), .Cw),
+            .Cw,
+        ),
+        .Cw,
+    )
+    assert round.w == original.w && round.h == original.h
+    assert round.pixels == original.pixels
+    assert bloodshot.rotate.Rotation.Cw.inverse() is .Ccw
+    assert bloodshot.rotate.Rotation.Ccw.inverse() is .Cw
+    assert bloodshot.rotate.Rotation.Half.inverse() is .Half
+}
+
+test "malformed pixel buffers are returned unchanged" {
+    let short: Vec<u8> = [1u8, 2u8, 3u8, 4u8]
+    let out = bloodshot.rotate.rotate_pixels(short, 2u64, 2u64, .Cw)
+    assert out.len() == 4u64
+    let empty: Vec<u8> = []
+    assert bloodshot.rotate.rotate_pixels(empty, 0u64, 10u64, .Half).len() == 0u64
+}
+
+test "markup coordinates follow clockwise rotation" {
+    let ops: Vec<bloodshot.markup.Op> = []
+    let pen = bloodshot.markup.Op { kind: .Pen }
+    pen.points.push(10.0)
+    pen.points.push(20.0)
+    pen.points.push(30.0)
+    pen.points.push(40.0)
+    ops.push(pen)
+    ops.push(bloodshot.markup.Op { kind: .Arrow, x1: 10.0, y1: 20.0, x2: 30.0, y2: 40.0 })
+    let text = bloodshot.markup.Op { kind: .Text, x1: 10.0, y1: 20.0, size: 20.0, text: "AB" }
+    ops.push(text)
+    // 200x100 -> clockwise becomes 100x200.
+    bloodshot.rotate.rotate_ops(mut ops, 200u64, 100u64, .Cw)
+    assert ops[0u64].points[0u64] == 80.0
+    assert ops[0u64].points[1u64] == 10.0
+    assert ops[0u64].points[2u64] == 60.0
+    assert ops[0u64].points[3u64] == 30.0
+    assert ops[1u64].x1 == 80.0 && ops[1u64].y1 == 10.0
+    assert ops[1u64].x2 == 60.0 && ops[1u64].y2 == 30.0
+    // Label box is 24.8 x 25; its top-left moves to the rotated box's top-left.
+    assert std.f32.abs(ops[2u64].x1 - 55.0) < 0.01
+    assert ops[2u64].y1 == 10.0
+    assert ops[2u64].x1 >= 0.0 && ops[2u64].x1 <= 100.0
+    assert ops[2u64].y1 >= 0.0 && ops[2u64].y1 <= 200.0
+}
+
+test "markup coordinates follow counter-clockwise and half turns" {
+    let ccw: Vec<bloodshot.markup.Op> = []
+    ccw.push(bloodshot.markup.Op { kind: .Line, x1: 10.0, y1: 20.0, x2: 30.0, y2: 40.0 })
+    bloodshot.rotate.rotate_ops(mut ccw, 200u64, 100u64, .Ccw)
+    assert ccw[0u64].x1 == 20.0 && ccw[0u64].y1 == 190.0
+    assert ccw[0u64].x2 == 40.0 && ccw[0u64].y2 == 170.0
+
+    let half: Vec<bloodshot.markup.Op> = []
+    let label = bloodshot.markup.Op { kind: .Text, x1: 10.0, y1: 20.0, size: 20.0, text: "AB" }
+    half.push(label)
+    bloodshot.rotate.rotate_ops(mut half, 200u64, 100u64, .Half)
+    assert std.f32.abs(half[0u64].x1 - 165.2) < 0.01
+    assert std.f32.abs(half[0u64].y1 - 55.0) < 0.01
+    assert half[0u64].x1 >= 0.0 && half[0u64].x1 <= 175.2
+    assert half[0u64].y1 >= 0.0 && half[0u64].y1 <= 75.0
+}

@@ -1,0 +1,187 @@
+/// Lossless quarter-turn image rotation for base pixels and markup operations.
+namespace bloodshot.rotate
+
+@derive(Copy, Eq, Show)
+pub enum Rotation {
+    Ccw
+    Half
+    Cw
+}
+
+pub fn Rotation.inverse(r: Rotation) -> bloodshot.rotate.Rotation {
+    match r {
+        .Ccw => bloodshot.rotate.Rotation.Cw
+        .Half => bloodshot.rotate.Rotation.Half
+        .Cw => bloodshot.rotate.Rotation.Ccw
+    }
+}
+
+pub fn rotated_w(w: u64, h: u64, r: Rotation) -> u64 {
+    match r {
+        .Half => w
+        _ => h
+    }
+}
+
+pub fn rotated_h(w: u64, h: u64, r: Rotation) -> u64 {
+    match r {
+        .Half => h
+        _ => w
+    }
+}
+
+@inline
+fn push_px(mut out: Vec<u8>, px: [u8], src: u64) {
+    let at = src * 4u64
+    out.push(px[at])
+    out.push(px[at + 1u64])
+    out.push(px[at + 2u64])
+    out.push(px[at + 3u64])
+}
+
+/// Rotates tightly packed straight RGBA8 pixels. Malformed input is returned unchanged.
+pub fn rotate_pixels(px: [u8], w: u64, h: u64, r: Rotation) -> Vec<u8> {
+    let n = w * h
+    if (n == 0u64 || px.len() < n * 4u64) {
+        return px.to_vec()
+    }
+    let out: Vec<u8> = Vec.with_capacity(n * 4u64)
+    match r {
+        .Cw => {
+            let dy = 0u64
+            while (dy < w) {
+                let dx = 0u64
+                while (dx < h) {
+                    bloodshot.rotate.push_px(mut out, px, (h - 1u64 - dx) * w + dy)
+                    dx += 1u64
+                }
+                dy += 1u64
+            }
+        }
+        .Ccw => {
+            let dy = 0u64
+            while (dy < w) {
+                let dx = 0u64
+                while (dx < h) {
+                    bloodshot.rotate.push_px(mut out, px, dx * w + (w - 1u64 - dy))
+                    dx += 1u64
+                }
+                dy += 1u64
+            }
+        }
+        .Half => {
+            let dy = 0u64
+            while (dy < h) {
+                let dx = 0u64
+                while (dx < w) {
+                    bloodshot.rotate.push_px(mut out, px, (h - 1u64 - dy) * w + (w - 1u64 - dx))
+                    dx += 1u64
+                }
+                dy += 1u64
+            }
+        }
+    }
+    out
+}
+
+fn map_x(x: f32, y: f32, w: f32, h: f32, r: Rotation) -> f32 {
+    match r {
+        .Cw => h - y
+        .Ccw => y
+        .Half => w - x
+    }
+}
+
+fn map_y(x: f32, y: f32, w: f32, h: f32, r: Rotation) -> f32 {
+    match r {
+        .Cw => x
+        .Ccw => w - x
+        .Half => h - y
+    }
+}
+
+fn text_box_w(op: bloodshot.markup.Op) -> f32 {
+    let max_len = 0u64
+    for line in op.text.split("\n") {
+        let n = line.len()
+        if (n > max_len) {
+            max_len = n
+        }
+    }
+    let size = if (op.size < 1.0) { 1.0 } else { op.size }
+    max_len.to_f32() * size * 0.62
+}
+
+fn text_box_h(op: bloodshot.markup.Op) -> f32 {
+    let lines = op.text.split("\n").len()
+    let size = if (op.size < 1.0) { 1.0 } else { op.size }
+    let n = if (lines == 0u64) { 1u64 } else { lines }
+    n.to_f32() * size * 1.25
+}
+
+fn clamp_anchor(v: f32, limit: f32) -> f32 {
+    let hi = if (limit > 0.0) { limit } else { 0.0 }
+    bloodshot.util.clamp_f32(v, 0.0, hi)
+}
+
+/// Text stays upright so labels remain readable; its bounding box orbits the image
+/// center and the new top-left corner becomes the anchor.
+fn rotate_text(mut op: bloodshot.markup.Op, w: u64, h: u64, r: Rotation) {
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    let tw = bloodshot.rotate.text_box_w(op)
+    let th = bloodshot.rotate.text_box_h(op)
+    let ox = bloodshot.rotate.clamp_anchor(op.x1, wf - tw)
+    let oy = bloodshot.rotate.clamp_anchor(op.y1, hf - th)
+    let nw = bloodshot.rotate.rotated_w(w, h, r).to_f32()
+    let nh = bloodshot.rotate.rotated_h(w, h, r).to_f32()
+    let nx = match r {
+        .Cw => hf - (oy + th)
+        .Ccw => oy
+        .Half => wf - (ox + tw)
+    }
+    let ny = match r {
+        .Cw => ox
+        .Ccw => wf - (ox + tw)
+        .Half => hf - (oy + th)
+    }
+    op.x1 = bloodshot.rotate.clamp_anchor(nx, nw - tw)
+    op.y1 = bloodshot.rotate.clamp_anchor(ny, nh - th)
+}
+
+/// Rotates one annotation into the new image coordinate space.
+pub fn rotate_op(mut op: bloodshot.markup.Op, w: u64, h: u64, r: Rotation) {
+    if (op.kind is bloodshot.markup.Tool.Text) {
+        bloodshot.rotate.rotate_text(mut op, w, h, r)
+        return
+    }
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    let x1 = op.x1
+    let y1 = op.y1
+    let x2 = op.x2
+    let y2 = op.y2
+    op.x1 = bloodshot.rotate.map_x(x1, y1, wf, hf, r)
+    op.y1 = bloodshot.rotate.map_y(x1, y1, wf, hf, r)
+    op.x2 = bloodshot.rotate.map_x(x2, y2, wf, hf, r)
+    op.y2 = bloodshot.rotate.map_y(x2, y2, wf, hf, r)
+    if (op.kind is bloodshot.markup.Tool.Pen || op.kind is bloodshot.markup.Tool.Highlighter) {
+        let i = 0u64
+        while (i + 1u64 < op.points.len()) {
+            let px = op.points[i]
+            let py = op.points[i + 1u64]
+            op.points[i] = bloodshot.rotate.map_x(px, py, wf, hf, r)
+            op.points[i + 1u64] = bloodshot.rotate.map_y(px, py, wf, hf, r)
+            i += 2u64
+        }
+    }
+}
+
+/// Rotates every annotation in place from the old `w` by `h` coordinate space.
+pub fn rotate_ops(mut ops: Vec<bloodshot.markup.Op>, w: u64, h: u64, r: Rotation) {
+    let i = 0u64
+    while (i < ops.len()) {
+        bloodshot.rotate.rotate_op(mut ops[i], w, h, r)
+        i += 1u64
+    }
+}
