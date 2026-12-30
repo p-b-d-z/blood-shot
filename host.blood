@@ -6,7 +6,7 @@ pub extern service Host {
     fn quit_requested() -> u64 = "bloodshot_host_quit_requested"
     fn init(host: u64) -> u64 = "bloodshot_host_init"
     fn shutdown() -> () = "bloodshot_host_shutdown"
-    fn configure(hotkey: [u8], mode: u64, runtime_dir: [u8], save_dir: [u8], last_x: i64, last_y: i64, last_w: i64, last_h: i64) -> () = "bloodshot_host_configure"
+    fn configure(hotkey: [u8], mode: u64, runtime_dir: [u8], save_dir: [u8], last_x: i64, last_y: i64, last_w: i64, last_h: i64, auto_hide: u64) -> () = "bloodshot_host_configure"
     fn poll_event() -> u64 = "bloodshot_host_poll_event"
     fn event_x() -> i64 = "bloodshot_host_event_x"
     fn event_y() -> i64 = "bloodshot_host_event_y"
@@ -22,6 +22,7 @@ pub extern service Host {
     fn autostart_set(enabled: u64) -> u64 = "bloodshot_host_autostart_set"
     fn autostart_enabled() -> u64 = "bloodshot_host_autostart_enabled"
     fn render_markup(base_raw: [u8], out_raw: [u8], script: [u8], font: [u8]) -> u64 = "bloodshot_host_render_markup"
+    fn clipboard_set(png: [u8]) -> u64 = "bloodshot_host_clipboard_set"
 }
 
 /// Host event kinds returned by `Host.poll_event`.

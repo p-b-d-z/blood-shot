@@ -27,6 +27,7 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#include <xcb/randr.h>
 #include <xcb/xcb.h>
 
 #include "shot_host_icon.h"
@@ -71,6 +72,7 @@ typedef struct {
     // configuration mirror
     char hotkey[64];
     uint64_t mode;
+    bool auto_hide_on_capture;
     char runtime_dir[512];
     char save_dir[512];
     int last_x, last_y, last_w, last_h;
@@ -87,8 +89,8 @@ typedef struct {
     int ui_head, ui_tail;
 
     // threads
-    pthread_t tray_thread, hotkey_thread, capture_thread;
-    bool tray_started, hotkey_started, capture_started;
+    pthread_t tray_thread, hotkey_thread, capture_thread, clipboard_thread;
+    bool tray_started, hotkey_started, capture_started, clipboard_started;
     int wake_pipe[2];
     uint64_t hotkey_ver;
 } ShotHost;
@@ -111,6 +113,185 @@ static ShotHost g = {
 };
 
 static bool own_window_viewable(void);
+static void sleep_ms(int ms);
+static xcb_atom_t intern_atom_c(xcb_connection_t *c, const char *name);
+
+// ---------------------------------------------------------------- clipboard state
+
+typedef struct {
+    bool active;
+    xcb_window_t requestor;
+    xcb_atom_t property;
+    xcb_atom_t type;
+    size_t offset;
+} ClipIncr;
+
+static uint8_t *g_clip_data;
+static size_t g_clip_len;
+static uint64_t g_clip_gen;
+
+static void clip_notify(xcb_connection_t *c, const xcb_selection_request_event_t *e, xcb_atom_t property) {
+    xcb_selection_notify_event_t n;
+    memset(&n, 0, sizeof(n));
+    n.response_type = XCB_SELECTION_NOTIFY;
+    n.time = e->time;
+    n.requestor = e->requestor;
+    n.selection = e->selection;
+    n.target = e->target;
+    n.property = property;
+    xcb_send_event(c, 0, e->requestor, XCB_EVENT_MASK_NO_EVENT, (const char *)&n);
+}
+
+static void clip_send_chunk(xcb_connection_t *c, const ClipIncr *inc, const uint8_t *data, size_t len) {
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, inc->requestor, inc->property, inc->type, 8, (uint32_t)len, data);
+}
+
+static void *clipboard_thread_main(void *arg) {
+    (void)arg;
+    uint64_t served_gen = 0u;
+    xcb_connection_t *c = NULL;
+    xcb_window_t win = 0u;
+    xcb_atom_t a_clipboard = 0u, a_targets = 0u, a_png = 0u, a_incr = 0u;
+    uint8_t *data = NULL;
+    size_t data_len = 0u;
+    ClipIncr incr;
+    memset(&incr, 0, sizeof(incr));
+
+    for (;;) {
+        uint8_t *next = NULL;
+        size_t next_len = 0u;
+        for (;;) {
+            pthread_mutex_lock(&g.mu);
+            bool stop = g.shutdown;
+            if (!stop && g_clip_gen != served_gen && g_clip_data && g_clip_len > 0u) {
+                served_gen = g_clip_gen;
+                next_len = g_clip_len;
+                next = malloc(next_len);
+                if (next) memcpy(next, g_clip_data, next_len);
+            }
+            pthread_mutex_unlock(&g.mu);
+            if (stop) goto done;
+            if (next) break;
+            sleep_ms(20);
+        }
+        free(data);
+        data = next;
+        data_len = next_len;
+
+        if (!c) {
+            c = xcb_connect(NULL, NULL);
+            if (!c || xcb_connection_has_error(c)) {
+                if (c) xcb_disconnect(c);
+                c = NULL;
+                sleep_ms(100);
+                continue;
+            }
+            xcb_screen_iterator_t it = xcb_setup_roots_iterator(xcb_get_setup(c));
+            xcb_screen_t *scr = it.data;
+            win = xcb_generate_id(c);
+            xcb_create_window(c, XCB_COPY_FROM_PARENT, win, scr->root, 0, 0, 1, 1, 0,
+                              XCB_WINDOW_CLASS_INPUT_ONLY, XCB_COPY_FROM_PARENT, 0, NULL);
+            a_clipboard = intern_atom_c(c, "CLIPBOARD");
+            a_targets = intern_atom_c(c, "TARGETS");
+            a_png = intern_atom_c(c, "image/png");
+            a_incr = intern_atom_c(c, "INCR");
+        }
+        xcb_set_selection_owner(c, win, a_clipboard, XCB_CURRENT_TIME);
+        xcb_flush(c);
+        memset(&incr, 0, sizeof(incr));
+
+        bool own = true;
+        while (own) {
+            xcb_generic_event_t *ev;
+            while ((ev = xcb_poll_for_event(c)) != NULL) {
+                uint8_t kind = ev->response_type & 0x7fu;
+                if (kind == XCB_SELECTION_REQUEST) {
+                    xcb_selection_request_event_t *req = (xcb_selection_request_event_t *)ev;
+                    xcb_atom_t prop = req->property != XCB_NONE ? req->property : req->target;
+                    if (req->selection == a_clipboard && req->target == a_targets) {
+                        uint32_t atoms[2] = { (uint32_t)a_targets, (uint32_t)a_png };
+                        xcb_change_property(c, XCB_PROP_MODE_REPLACE, req->requestor, prop, XCB_ATOM_ATOM, 32, 2, atoms);
+                        clip_notify(c, req, prop);
+                    } else if (req->selection == a_clipboard && req->target == a_png) {
+                        uint32_t max_req = xcb_get_maximum_request_length(c) * 4u;
+                        size_t limit = max_req > 2048u ? (size_t)max_req - 1024u : 1024u;
+                        if (data_len <= limit) {
+                            xcb_change_property(c, XCB_PROP_MODE_REPLACE, req->requestor, prop, a_png, 8, (uint32_t)data_len, data);
+                            clip_notify(c, req, prop);
+                        } else {
+                            uint32_t size32 = data_len > 0xffffffffu ? 0xffffffffu : (uint32_t)data_len;
+                            xcb_change_property(c, XCB_PROP_MODE_REPLACE, req->requestor, prop, a_incr, 32, 1, &size32);
+                            clip_notify(c, req, prop);
+                            incr.active = true;
+                            incr.requestor = req->requestor;
+                            incr.property = prop;
+                            incr.type = a_png;
+                            incr.offset = 0u;
+                        }
+                    } else {
+                        clip_notify(c, req, XCB_NONE);
+                    }
+                    xcb_flush(c);
+                } else if (kind == XCB_SELECTION_CLEAR) {
+                    xcb_selection_clear_event_t *clr = (xcb_selection_clear_event_t *)ev;
+                    if (clr->selection == a_clipboard) own = false;
+                } else if (kind == XCB_PROPERTY_NOTIFY) {
+                    xcb_property_notify_event_t *pn = (xcb_property_notify_event_t *)ev;
+                    if (incr.active && pn->window == incr.requestor && pn->atom == incr.property &&
+                        pn->state == XCB_PROPERTY_DELETE) {
+                        if (incr.offset >= data_len) {
+                            clip_send_chunk(c, &incr, data, 0u);
+                            incr.active = false;
+                        } else {
+                            uint32_t max_req = xcb_get_maximum_request_length(c) * 4u;
+                            size_t limit = max_req > 2048u ? (size_t)max_req - 1024u : 1024u;
+                            size_t chunk = data_len - incr.offset;
+                            if (chunk > limit) chunk = limit;
+                            clip_send_chunk(c, &incr, data + incr.offset, chunk);
+                            incr.offset += chunk;
+                        }
+                        xcb_flush(c);
+                    }
+                }
+                free(ev);
+            }
+            pthread_mutex_lock(&g.mu);
+            bool changed = g.shutdown || g_clip_gen != served_gen;
+            pthread_mutex_unlock(&g.mu);
+            if (changed) { own = false; break; }
+            if (xcb_connection_has_error(c)) { own = false; break; }
+            struct pollfd pfd;
+            pfd.fd = xcb_get_file_descriptor(c);
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            poll(&pfd, 1, 20);
+        }
+        if (c && xcb_connection_has_error(c)) {
+            xcb_disconnect(c);
+            c = NULL;
+            win = 0u;
+        }
+    }
+
+done:
+    free(data);
+    if (c) xcb_disconnect(c);
+    return NULL;
+}
+
+uint64_t bloodshot_host_clipboard_set(const uint8_t *png, size_t len) {
+    if (!png || len == 0u) return 0u;
+    uint8_t *copy = malloc(len);
+    if (!copy) return 0u;
+    memcpy(copy, png, len);
+    pthread_mutex_lock(&g.mu);
+    free(g_clip_data);
+    g_clip_data = copy;
+    g_clip_len = len;
+    g_clip_gen++;
+    pthread_mutex_unlock(&g.mu);
+    return 1u;
+}
 
 // ---------------------------------------------------------------- small helpers
 
@@ -433,19 +614,45 @@ static bool parse_hotkey(const char *spec, xcb_keycode_t *kc_out, uint16_t *mods
 
 // ---------------------------------------------------------------- region selection overlay
 
+enum {
+    OVL_DRAG_NONE = 0,
+    OVL_DRAG_CREATE = 1,
+    OVL_DRAG_MOVE = 2,
+    OVL_DRAG_RESIZE = 3,
+    OVL_DRAG_CAPTURE = 4,
+    OVL_DRAG_CANCEL = 5,
+    OVL_DRAG_FULL = 6
+};
+
+#define OVL_GLASS_PAD 12
+#define OVL_SEL_MARGIN 12
+#define OVL_HANDLE_RADIUS 5.5
+
 typedef struct {
     xcb_connection_t *c;
     xcb_screen_t *scr;
+    const Snapshot *snap;
     xcb_window_t win;
-    xcb_pixmap_t dim_pm, bright_pm;
+    xcb_pixmap_t dim_pm, bright_pm, frame_pm;
     xcb_gcontext_t gc;
-    xcb_font_t font;
     xcb_cursor_t cursor;
     int w, h;
+    int hint_x, hint_w;
+    bool painted;
+    bool last_has;
+    int last_sel_x, last_sel_y, last_sel_w, last_sel_h;
+    int last_label_x, last_label_y, last_label_w, last_label_h;
+    int last_tb_x, last_tb_y, last_tb_w, last_tb_h;
     int sel_x, sel_y, sel_w, sel_h;
     bool has_sel;
     int press_x, press_y;
-    bool dragging, moved, reuse_candidate;
+    int drag_mode;
+    int start_sel_x, start_sel_y, start_sel_w, start_sel_h;
+    int fixed_x, fixed_y;
+    bool prev_has;
+    int prev_x, prev_y, prev_w, prev_h;
+    bool prev_moved;
+    bool moved;
     bool have_reminder;
     KeyMap km;
     bool have_km;
@@ -463,86 +670,767 @@ static void overlay_rect_norm(Overlay *o, int x0, int y0, int x1, int y1, int *r
     *rx = x0; *ry = y0; *rw = x1 - x0 + 1; *rh = y1 - y0 + 1;
 }
 
+// Center the hint bar on the monitor under the pointer (or the primary monitor)
+// instead of the root midpoint, which can fall on the seam between monitors.
+static void overlay_pick_monitor(Overlay *o) {
+    o->hint_x = 0;
+    o->hint_w = o->w;
+    int ref_x = o->w / 2, ref_y = o->h / 2;
+    xcb_query_pointer_reply_t *prep = xcb_query_pointer_reply(o->c, xcb_query_pointer(o->c, o->scr->root), NULL);
+    if (prep) {
+        if (prep->same_screen) { ref_x = prep->root_x; ref_y = prep->root_y; }
+        free(prep);
+    }
+    xcb_randr_get_monitors_reply_t *mrep = xcb_randr_get_monitors_reply(
+        o->c, xcb_randr_get_monitors(o->c, o->scr->root, 1u), NULL);
+    if (!mrep) return;
+    const xcb_randr_monitor_info_t *hit = NULL, *primary = NULL, *first = NULL;
+    xcb_randr_monitor_info_iterator_t it = xcb_randr_get_monitors_monitors_iterator(mrep);
+    while (it.rem) {
+        const xcb_randr_monitor_info_t *mi = it.data;
+        if (mi->width > 0u && mi->height > 0u) {
+            if (!first) first = mi;
+            if (mi->primary && !primary) primary = mi;
+            int mx = (int)mi->x, my = (int)mi->y;
+            if (ref_x >= mx && ref_x < mx + (int)mi->width && ref_y >= my && ref_y < my + (int)mi->height) hit = mi;
+        }
+        xcb_randr_monitor_info_next(&it);
+    }
+    const xcb_randr_monitor_info_t *chosen = hit ? hit : (primary ? primary : first);
+    if (chosen) {
+        o->hint_x = (int)chosen->x;
+        o->hint_w = (int)chosen->width;
+    }
+    free(mrep);
+}
+
+// Upload an image in row bands below the X server's maximum request size; a single
+// full-desktop PutImage exceeds BIG-REQUESTS on 4K and multi-monitor desktops.
+static bool overlay_put_rgba_at(xcb_connection_t *c, xcb_pixmap_t pm, xcb_gcontext_t gc,
+                                int at_x, int at_y, int w, int h, uint8_t depth, const uint8_t *data) {
+    if (w <= 0 || h <= 0) return false;
+    size_t row_bytes = (size_t)w * 4u;
+    size_t max_bytes = (size_t)xcb_get_maximum_request_length(c) * 4u;
+    size_t budget = max_bytes > 256u ? max_bytes - 256u : row_bytes;
+    if (budget > 4u * 1024u * 1024u) budget = 4u * 1024u * 1024u;
+    if (budget < row_bytes) budget = row_bytes;
+    size_t band_rows = budget / row_bytes;
+    if (band_rows == 0u) band_rows = 1u;
+    if (band_rows > (size_t)h) band_rows = (size_t)h;
+    for (int y = 0; y < h; ) {
+        int band = (int)band_rows;
+        if (y + band > h) band = h - y;
+        uint32_t bytes = (uint32_t)((size_t)band * row_bytes);
+        xcb_void_cookie_t ck = xcb_put_image_checked(c, XCB_IMAGE_FORMAT_Z_PIXMAP, pm, gc,
+                                                     (uint16_t)w, (uint16_t)band,
+                                                     (int16_t)at_x, (int16_t)(at_y + y),
+                                                     0, depth, bytes, data + (size_t)y * row_bytes);
+        xcb_generic_error_t *err = xcb_request_check(c, ck);
+        if (err) {
+            free(err);
+            return false;
+        }
+        y += band;
+    }
+    return !xcb_connection_has_error(c);
+}
+
+static bool overlay_put_rgba(xcb_connection_t *c, xcb_pixmap_t pm, xcb_gcontext_t gc,
+                             int w, int h, uint8_t depth, const uint8_t *data) {
+    return overlay_put_rgba_at(c, pm, gc, 0, 0, w, h, depth, data);
+}
+
 static void overlay_set_gc(Overlay *o, uint32_t fg, uint32_t bg, uint32_t line_w) {
     uint32_t vals[3] = { fg, bg, line_w };
     xcb_change_gc(o->c, o->gc, XCB_GC_FOREGROUND | XCB_GC_BACKGROUND | XCB_GC_LINE_WIDTH, vals);
 }
 
-static void overlay_label(Overlay *o, int x, int y, const char *text, uint32_t fg, uint32_t bg) {
-    int len = (int)strlen(text);
-    int tw = len * 6 + 12;
-    int th = 22;
-    if (x + tw > o->w) x = o->w - tw - 4;
-    if (x < 4) x = 4;
-    if (y < 4) y = 4;
-    if (y + th > o->h) y = o->h - th - 4;
-    xcb_rectangle_t bgrect = { (int16_t)x, (int16_t)y, (uint16_t)tw, (uint16_t)th };
-    overlay_set_gc(o, bg, bg, 1u);
-    xcb_poly_fill_rectangle(o->c, o->win, o->gc, 1, &bgrect);
-    overlay_set_gc(o, fg, bg, 1u);
-    if (o->font != XCB_NONE) {
-        xcb_image_text_8(o->c, (uint8_t)len, o->win, o->gc, (int16_t)(x + 6), (int16_t)(y + 15), text);
+static const char OVERLAY_HINT[] =
+    "Drag to select / move   |   Drag corners to resize   |   Enter: capture   |   Esc / right-click: cancel";
+
+static const char OVERLAY_CAPTURE[] = "Capture";
+
+static void overlay_font_apply(cairo_t *cr, double size, bool bold) {
+    cairo_select_font_face(cr, "Blood Mono", CAIRO_FONT_SLANT_NORMAL,
+                           bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, size);
+}
+
+static void overlay_text_size(const char *text, double size, bool bold, double *tw, double *th) {
+    double w = 0.0, h = 0.0;
+    cairo_surface_t *scratch = cairo_image_surface_create(CAIRO_FORMAT_A8, 1, 1);
+    if (cairo_surface_status(scratch) == CAIRO_STATUS_SUCCESS) {
+        cairo_t *cr = cairo_create(scratch);
+        overlay_font_apply(cr, size, bold);
+        cairo_text_extents_t te;
+        cairo_font_extents_t fe;
+        cairo_text_extents(cr, text, &te);
+        cairo_font_extents(cr, &fe);
+        if (cairo_status(cr) == CAIRO_STATUS_SUCCESS) {
+            w = te.x_advance;
+            h = fe.ascent + fe.descent;
+        }
+        cairo_destroy(cr);
+    }
+    cairo_surface_destroy(scratch);
+    if (w <= 0.0) w = (double)strlen(text) * size * 0.62;
+    if (h <= 0.0) h = size * 1.2;
+    *tw = w;
+    *th = h;
+}
+
+static void overlay_rounded_rect(cairo_t *cr, double x, double y, double w, double h, double r) {
+    if (r > w * 0.5) r = w * 0.5;
+    if (r > h * 0.5) r = h * 0.5;
+    if (r < 0.0) r = 0.0;
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -1.5707963267948966, 0.0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0.0, 1.5707963267948966);
+    cairo_arc(cr, x + r, y + h - r, r, 1.5707963267948966, 3.141592653589793);
+    cairo_arc(cr, x + r, y + r, r, 3.141592653589793, 4.7123889803846899);
+    cairo_close_path(cr);
+}
+
+static int overlay_clampi(int v, int lo, int hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+// Separable box blur over opaque BGRA rows; two passes approximate frosted glass.
+static void overlay_box_blur_bgra(uint8_t *px, int w, int h, int radius) {
+    if (!px || radius <= 0 || w <= 0 || h <= 0) return;
+    uint8_t *tmp = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
+    if (!tmp) return;
+    int win = radius * 2 + 1;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *row = px + (size_t)y * (size_t)w * 4u;
+        uint8_t *dst = tmp + (size_t)y * (size_t)w * 4u;
+        int sum_b = 0, sum_g = 0, sum_r = 0;
+        for (int i = -radius; i <= radius; i++) {
+            int sx = overlay_clampi(i, 0, w - 1);
+            sum_b += row[sx * 4 + 0];
+            sum_g += row[sx * 4 + 1];
+            sum_r += row[sx * 4 + 2];
+        }
+        for (int x = 0; x < w; x++) {
+            dst[x * 4 + 0] = (uint8_t)(sum_b / win);
+            dst[x * 4 + 1] = (uint8_t)(sum_g / win);
+            dst[x * 4 + 2] = (uint8_t)(sum_r / win);
+            dst[x * 4 + 3] = 255u;
+            int ox = overlay_clampi(x - radius, 0, w - 1);
+            int nx = overlay_clampi(x + radius + 1, 0, w - 1);
+            sum_b += row[nx * 4 + 0] - row[ox * 4 + 0];
+            sum_g += row[nx * 4 + 1] - row[ox * 4 + 1];
+            sum_r += row[nx * 4 + 2] - row[ox * 4 + 2];
+        }
+    }
+    for (int x = 0; x < w; x++) {
+        int sum_b = 0, sum_g = 0, sum_r = 0;
+        for (int i = -radius; i <= radius; i++) {
+            int sy = overlay_clampi(i, 0, h - 1);
+            const uint8_t *src = tmp + ((size_t)sy * (size_t)w + (size_t)x) * 4u;
+            sum_b += src[0];
+            sum_g += src[1];
+            sum_r += src[2];
+        }
+        for (int y = 0; y < h; y++) {
+            uint8_t *dst = px + ((size_t)y * (size_t)w + (size_t)x) * 4u;
+            dst[0] = (uint8_t)(sum_b / win);
+            dst[1] = (uint8_t)(sum_g / win);
+            dst[2] = (uint8_t)(sum_r / win);
+            dst[3] = 255u;
+            int oy = overlay_clampi(y - radius, 0, h - 1);
+            int ny = overlay_clampi(y + radius + 1, 0, h - 1);
+            const uint8_t *old = tmp + ((size_t)oy * (size_t)w + (size_t)x) * 4u;
+            const uint8_t *next = tmp + ((size_t)ny * (size_t)w + (size_t)x) * 4u;
+            sum_b += next[0] - old[0];
+            sum_g += next[1] - old[1];
+            sum_r += next[2] - old[2];
+        }
+    }
+    free(tmp);
+}
+
+typedef struct {
+    int x0, y0, x1, y1;
+} DamageRect;
+
+static void damage_clear(DamageRect *d) {
+    d->x0 = 1 << 30;
+    d->y0 = 1 << 30;
+    d->x1 = -(1 << 30);
+    d->y1 = -(1 << 30);
+}
+
+static void damage_add(DamageRect *d, int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    if (x < d->x0) d->x0 = x;
+    if (y < d->y0) d->y0 = y;
+    if (x + w > d->x1) d->x1 = x + w;
+    if (y + h > d->y1) d->y1 = y + h;
+}
+
+static void damage_control(DamageRect *d, int x, int y, int w, int h) {
+    damage_add(d, x - OVL_GLASS_PAD, y - OVL_GLASS_PAD,
+               w + OVL_GLASS_PAD * 2, h + OVL_GLASS_PAD * 2);
+}
+
+static void overlay_hint_rect(const Overlay *o, int *bx, int *by, int *bw, int *bh) {
+    double twd, thd;
+    overlay_text_size(OVERLAY_HINT, 12.5, false, &twd, &thd);
+    int tw = (int)ceil(twd) + 14 * 2 + 6 + 9;
+    int th = 36;
+    int area_x = o->hint_x, area_w = o->hint_w;
+    if (area_w < tw + 12) { area_x = 0; area_w = o->w; }
+    int x = area_x + (area_w - tw) / 2;
+    if (x < area_x + 6) x = area_x + 6;
+    if (x + tw > area_x + area_w - 6) x = area_x + area_w - tw - 6;
+    int y = 14;
+    if (x < 6) x = 6;
+    *bx = x; *by = y; *bw = tw; *bh = th;
+}
+
+static bool overlay_point_in(int px, int py, int x, int y, int w, int h) {
+    return px >= x && py >= y && px < x + w && py < y + h;
+}
+
+typedef struct {
+    int tx, ty, tw, th;
+    int cancel_ox, cancel_oy, cancel_w, cancel_h;
+    int capture_ox, capture_oy, capture_w, capture_h;
+    int full_ox, full_oy, full_w, full_h;
+} OverlayToolbar;
+
+// The floating toolbar is centered under the selection with enough clearance
+// that its shadow never crosses the selection border.
+static void overlay_toolbar_layout(const Overlay *o, int sx, int sy, int sw, int sh, OverlayToolbar *tb) {
+    const int pad = 8, gap = 8, side_w = 58, btn_h = 46, center_w = 116;
+    tb->tw = pad * 2 + side_w + gap + center_w + gap + side_w;
+    tb->th = pad * 2 + btn_h;
+    int x = sx + (sw - tb->tw) / 2;
+    if (x < 6) x = 6;
+    if (x + tb->tw > o->w - 6) x = o->w - tb->tw - 6;
+    if (x < 6) x = 6;
+    int y = sy + sh + 18;
+    if (y + tb->th > o->h - 8) {
+        int above = sy - tb->th - 18;
+        if (above >= 8) {
+            y = above;
+        } else {
+            int inside = sy + sh - tb->th - 18;
+            if (inside < sy + 18) inside = sy + 18;
+            if (inside + tb->th > o->h - 8) inside = o->h - tb->th - 8;
+            if (inside < 6) inside = 6;
+            y = inside;
+        }
+    }
+    tb->tx = x; tb->ty = y;
+    tb->cancel_ox = pad; tb->cancel_oy = pad; tb->cancel_w = side_w; tb->cancel_h = btn_h;
+    tb->capture_ox = pad + side_w + gap; tb->capture_oy = pad; tb->capture_w = center_w; tb->capture_h = btn_h;
+    tb->full_ox = pad + side_w + gap + center_w + gap; tb->full_oy = pad; tb->full_w = side_w; tb->full_h = btn_h;
+}
+
+// Return the corner under the pointer: 0 = top-left, 1 = top-right,
+// 2 = bottom-left, 3 = bottom-right; -1 when outside every handle.
+static int overlay_hit_handle(const Overlay *o, int px, int py) {
+    if (!o->has_sel || o->sel_w <= 0 || o->sel_h <= 0) return -1;
+    int xs[2] = { o->sel_x, o->sel_x + o->sel_w };
+    int ys[2] = { o->sel_y, o->sel_y + o->sel_h };
+    const int tol = 12;
+    int best = -1;
+    long best_d = (long)tol * (long)tol + 1;
+    for (int ix = 0; ix < 2; ix++) {
+        for (int iy = 0; iy < 2; iy++) {
+            long dx = px - xs[ix], dy = py - ys[iy];
+            long d = dx * dx + dy * dy;
+            if (d <= (long)tol * (long)tol && d < best_d) {
+                best_d = d;
+                best = iy * 2 + ix;
+            }
+        }
+    }
+    return best;
+}
+
+static void overlay_label_for(const Overlay *o, int sx, int sy, int sw, int sh, bool moved,
+                              char *lbl, size_t cap, int *lx, int *ly, int *lw, int *lh) {
+    if (moved) snprintf(lbl, cap, "%d x %d px", sw, sh);
+    else snprintf(lbl, cap, "%d x %d px  -  last selection (Enter to capture)", sw, sh);
+    double twd, thd;
+    overlay_text_size(lbl, 12.0, false, &twd, &thd);
+    int tw = (int)ceil(twd) + 24;
+    int th = 28;
+    int x = sx;
+    int y = (sy >= th + 16) ? sy - th - 16 : sy + 18;
+    if (x + tw > o->w - 6) x = o->w - tw - 6;
+    if (x < 6) x = 6;
+    if (y < 6) y = 6;
+    if (y + th > o->h - 6) y = o->h - th - 6;
+    *lx = x; *ly = y; *lw = tw; *lh = th;
+}
+
+static void overlay_fill_background(const Overlay *o, int px0, int py0, int pw, int ph, uint8_t *out) {
+    int sx0 = o->sel_x, sy0 = o->sel_y, sx1 = o->sel_x + o->sel_w, sy1 = o->sel_y + o->sel_h;
+    bool have_bright = o->has_sel && o->sel_w > 0 && o->sel_h > 0;
+    for (int row = 0; row < ph; row++) {
+        int sy = py0 + row;
+        for (int col = 0; col < pw; col++) {
+            int sx = px0 + col;
+            size_t idx = ((size_t)sy * (size_t)o->snap->w + (size_t)sx) * 4u;
+            uint8_t r = o->snap->rgba[idx + 0];
+            uint8_t g = o->snap->rgba[idx + 1];
+            uint8_t b = o->snap->rgba[idx + 2];
+            bool bright = have_bright && sx >= sx0 && sx < sx1 && sy >= sy0 && sy < sy1;
+            if (!bright) {
+                r = (uint8_t)((r * 78u) / 255u);
+                g = (uint8_t)((g * 78u) / 255u);
+                b = (uint8_t)((b * 78u) / 255u);
+            }
+            size_t at = ((size_t)row * (size_t)pw + (size_t)col) * 4u;
+            out[at + 0] = b; out[at + 1] = g; out[at + 2] = r; out[at + 3] = 255u;
+        }
     }
 }
 
-static void overlay_redraw(Overlay *o) {
-    xcb_copy_area(o->c, o->dim_pm, o->win, o->gc, 0, 0, 0, 0, (uint16_t)o->w, (uint16_t)o->h);
-    if (o->has_sel && o->sel_w > 0 && o->sel_h > 0) {
-        int sx = o->sel_x, sy = o->sel_y, sw = o->sel_w, sh = o->sel_h;
+typedef void (*OverlayGlassBody)(cairo_t *cr, double lx, double ly, double lw, double lh, void *ctx);
+
+// Compose a frosted, translucent glass panel over the frozen screen pixels. The
+// backdrop under the control is blurred, tinted and clipped to a rounded rect so
+// the overlay stays translucent without needing a compositing manager.
+static void overlay_draw_glass_panel(Overlay *o, int x, int y, int w, int h, int radius,
+                                     bool accent, OverlayGlassBody body, void *body_ctx) {
+    if (!o->snap || !o->snap->rgba || w <= 0 || h <= 0) return;
+    int px0 = x - OVL_GLASS_PAD, py0 = y - OVL_GLASS_PAD;
+    int px1 = x + w + OVL_GLASS_PAD, py1 = y + h + OVL_GLASS_PAD;
+    if (px0 < 0) px0 = 0;
+    if (py0 < 0) py0 = 0;
+    if (px1 > o->w) px1 = o->w;
+    if (py1 > o->h) py1 = o->h;
+    int pw = px1 - px0, ph = py1 - py0;
+    if (pw <= 0 || ph <= 0) return;
+    uint8_t *buf = (uint8_t *)malloc((size_t)pw * (size_t)ph * 4u);
+    uint8_t *blur = (uint8_t *)malloc((size_t)pw * (size_t)ph * 4u);
+    if (!buf || !blur) { free(buf); free(blur); return; }
+    overlay_fill_background(o, px0, py0, pw, ph, buf);
+    memcpy(blur, buf, (size_t)pw * (size_t)ph * 4u);
+    overlay_box_blur_bgra(blur, pw, ph, 4);
+    overlay_box_blur_bgra(blur, pw, ph, 4);
+
+    cairo_surface_t *surf = cairo_image_surface_create_for_data(buf, CAIRO_FORMAT_ARGB32, pw, ph, pw * 4);
+    cairo_surface_t *bgsurf = cairo_image_surface_create_for_data(blur, CAIRO_FORMAT_ARGB32, pw, ph, pw * 4);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS ||
+        cairo_surface_status(bgsurf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        cairo_surface_destroy(bgsurf);
+        free(buf);
+        free(blur);
+        return;
+    }
+    double lx = (double)(x - px0), ly = (double)(y - py0);
+    double lw = (double)w, lh = (double)h;
+    cairo_t *cr = cairo_create(surf);
+
+    for (int layer = 5; layer >= 1; layer--) {
+        double grow = (double)layer * 1.6;
+        overlay_rounded_rect(cr, lx - grow, ly - grow + 2.0, lw + grow * 2.0, lh + grow * 2.0,
+                             (double)radius + grow);
+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.04);
+        cairo_fill(cr);
+    }
+
+    cairo_save(cr);
+    overlay_rounded_rect(cr, lx, ly, lw, lh, (double)radius);
+    cairo_clip(cr);
+    cairo_set_source_surface(cr, bgsurf, 0.0, 0.0);
+    cairo_paint(cr);
+
+    cairo_pattern_t *tint = cairo_pattern_create_linear(0.0, ly, 0.0, ly + lh);
+    if (accent) {
+        cairo_pattern_add_color_stop_rgba(tint, 0.0, 1.0, 0.36, 0.39, 0.86);
+        cairo_pattern_add_color_stop_rgba(tint, 1.0, 0.68, 0.11, 0.17, 0.84);
+    } else {
+        cairo_pattern_add_color_stop_rgba(tint, 0.0, 0.15, 0.11, 0.13, 0.58);
+        cairo_pattern_add_color_stop_rgba(tint, 1.0, 0.04, 0.03, 0.04, 0.72);
+    }
+    cairo_set_source(cr, tint);
+    cairo_paint(cr);
+    cairo_pattern_destroy(tint);
+
+    cairo_pattern_t *sheen = cairo_pattern_create_linear(0.0, ly, 0.0, ly + lh * 0.58);
+    cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, accent ? 0.24 : 0.15);
+    cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
+    cairo_set_source(cr, sheen);
+    cairo_paint(cr);
+    cairo_pattern_destroy(sheen);
+    cairo_restore(cr);
+
+    overlay_rounded_rect(cr, lx + 0.5, ly + 0.5, lw - 1.0, lh - 1.0, (double)radius - 0.5);
+    cairo_set_line_width(cr, 1.0);
+    cairo_pattern_t *rim = cairo_pattern_create_linear(0.0, ly, 0.0, ly + lh);
+    if (accent) {
+        cairo_pattern_add_color_stop_rgba(rim, 0.0, 1.0, 1.0, 1.0, 0.52);
+        cairo_pattern_add_color_stop_rgba(rim, 1.0, 1.0, 1.0, 1.0, 0.16);
+    } else {
+        cairo_pattern_add_color_stop_rgba(rim, 0.0, 1.0, 1.0, 1.0, 0.34);
+        cairo_pattern_add_color_stop_rgba(rim, 1.0, 1.0, 1.0, 1.0, 0.08);
+    }
+    cairo_set_source(cr, rim);
+    cairo_stroke(cr);
+    cairo_pattern_destroy(rim);
+
+    if (body) body(cr, lx, ly, lw, lh, body_ctx);
+
+    cairo_destroy(cr);
+    cairo_surface_flush(surf);
+    overlay_put_rgba_at(o->c, o->frame_pm, o->gc, px0, py0, pw, ph, o->scr->root_depth, buf);
+    cairo_surface_destroy(surf);
+    cairo_surface_destroy(bgsurf);
+    free(buf);
+    free(blur);
+}
+
+typedef struct {
+    const char *text;
+    double font_size;
+    bool bold;
+    int icon;
+} OverlayGlassText;
+
+static void overlay_glass_text_body(cairo_t *cr, double lx, double ly, double lw, double lh, void *ctx) {
+    (void)lw;
+    const OverlayGlassText *body = (const OverlayGlassText *)ctx;
+    double text_x = lx + 12.0;
+    double center_y = ly + lh * 0.5;
+    if (body->icon == 1) {
+        double dot_x = lx + 17.0;
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
+        cairo_arc(cr, dot_x, center_y, 4.6, 0.0, 6.283185307179586);
+        cairo_fill(cr);
+        cairo_set_source_rgba(cr, 1.0, 0.36, 0.39, 0.98);
+        cairo_arc(cr, dot_x, center_y, 2.5, 0.0, 6.283185307179586);
+        cairo_fill(cr);
+        text_x = lx + 29.0;
+    } else if (body->icon == 2) {
+        double ring_x = lx + 20.0;
+        cairo_set_line_width(cr, 1.6);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.95);
+        cairo_arc(cr, ring_x, center_y, 5.0, 0.0, 6.283185307179586);
+        cairo_stroke(cr);
+        cairo_arc(cr, ring_x, center_y, 2.0, 0.0, 6.283185307179586);
+        cairo_fill(cr);
+        text_x = lx + 34.0;
+    }
+    overlay_font_apply(cr, body->font_size, body->bold);
+    cairo_font_extents_t fe;
+    cairo_font_extents(cr, &fe);
+    double baseline = ly + (lh - (fe.ascent + fe.descent)) * 0.5 + fe.ascent;
+    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.32);
+    cairo_move_to(cr, text_x, baseline + 1.0);
+    cairo_show_text(cr, body->text);
+    cairo_set_source_rgba(cr, 0.96, 0.96, 0.98, 0.96);
+    cairo_move_to(cr, text_x, baseline);
+    cairo_show_text(cr, body->text);
+}
+
+static void overlay_draw_glass(Overlay *o, int x, int y, int w, int h, int radius,
+                               bool accent, const char *text, double font_size,
+                               bool bold, int icon) {
+    OverlayGlassText body = { text, font_size, bold, icon };
+    overlay_draw_glass_panel(o, x, y, w, h, radius, accent, overlay_glass_text_body, &body);
+}
+
+static void overlay_icon_close(cairo_t *cr, double cx, double cy) {
+    cairo_new_path(cr);
+    cairo_set_line_width(cr, 1.8);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.92);
+    cairo_move_to(cr, cx - 5.0, cy - 5.0);
+    cairo_line_to(cr, cx + 5.0, cy + 5.0);
+    cairo_stroke(cr);
+    cairo_move_to(cr, cx + 5.0, cy - 5.0);
+    cairo_line_to(cr, cx - 5.0, cy + 5.0);
+    cairo_stroke(cr);
+}
+
+static void overlay_icon_monitor(cairo_t *cr, double cx, double cy) {
+    cairo_new_path(cr);
+    cairo_set_line_width(cr, 1.5);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.92);
+    overlay_rounded_rect(cr, cx - 8.0, cy - 7.0, 16.0, 11.0, 2.0);
+    cairo_stroke(cr);
+    cairo_move_to(cr, cx, cy + 4.0);
+    cairo_line_to(cr, cx, cy + 7.0);
+    cairo_stroke(cr);
+    cairo_move_to(cr, cx - 4.0, cy + 7.0);
+    cairo_line_to(cr, cx + 4.0, cy + 7.0);
+    cairo_stroke(cr);
+}
+
+static void overlay_caption(cairo_t *cr, const char *text, double cx, double baseline, double size) {
+    cairo_new_path(cr);
+    overlay_font_apply(cr, size, false);
+    cairo_text_extents_t te;
+    cairo_text_extents(cr, text, &te);
+    double x = cx - te.x_advance * 0.5;
+    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.28);
+    cairo_move_to(cr, x, baseline + 1.0);
+    cairo_show_text(cr, text);
+    cairo_set_source_rgba(cr, 0.95, 0.95, 0.98, 0.86);
+    cairo_move_to(cr, x, baseline);
+    cairo_show_text(cr, text);
+}
+
+static void overlay_glass_toolbar_body(cairo_t *cr, double lx, double ly, double lw, double lh, void *ctx) {
+    (void)lw;
+    (void)lh;
+    const OverlayToolbar *tb = (const OverlayToolbar *)ctx;
+
+    const int side_ox[2] = { tb->cancel_ox, tb->full_ox };
+    for (int i = 0; i < 2; i++) {
+        double bx = lx + side_ox[i], by = ly + tb->cancel_oy;
+        double bw = tb->cancel_w, bh = tb->cancel_h;
+        overlay_rounded_rect(cr, bx, by, bw, bh, 13.0);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.075);
+        cairo_fill(cr);
+        overlay_rounded_rect(cr, bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 12.5);
+        cairo_set_line_width(cr, 1.0);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
+        cairo_stroke(cr);
+    }
+
+    double cx = lx + tb->capture_ox, cy = ly + tb->capture_oy;
+    double cw = tb->capture_w, ch = tb->capture_h;
+    overlay_rounded_rect(cr, cx, cy, cw, ch, 14.0);
+    cairo_pattern_t *fill = cairo_pattern_create_linear(0.0, cy, 0.0, cy + ch);
+    cairo_pattern_add_color_stop_rgba(fill, 0.0, 1.0, 0.36, 0.39, 0.88);
+    cairo_pattern_add_color_stop_rgba(fill, 1.0, 0.68, 0.11, 0.17, 0.86);
+    cairo_set_source(cr, fill);
+    cairo_fill(cr);
+    cairo_pattern_destroy(fill);
+
+    cairo_save(cr);
+    overlay_rounded_rect(cr, cx, cy, cw, ch, 14.0);
+    cairo_clip(cr);
+    cairo_pattern_t *gloss = cairo_pattern_create_linear(0.0, cy, 0.0, cy + ch * 0.58);
+    cairo_pattern_add_color_stop_rgba(gloss, 0.0, 1.0, 1.0, 1.0, 0.24);
+    cairo_pattern_add_color_stop_rgba(gloss, 1.0, 1.0, 1.0, 1.0, 0.0);
+    cairo_set_source(cr, gloss);
+    cairo_paint(cr);
+    cairo_pattern_destroy(gloss);
+    cairo_restore(cr);
+
+    overlay_rounded_rect(cr, cx + 0.5, cy + 0.5, cw - 1.0, ch - 1.0, 13.5);
+    cairo_set_line_width(cr, 1.0);
+    cairo_pattern_t *rim = cairo_pattern_create_linear(0.0, cy, 0.0, cy + ch);
+    cairo_pattern_add_color_stop_rgba(rim, 0.0, 1.0, 1.0, 1.0, 0.54);
+    cairo_pattern_add_color_stop_rgba(rim, 1.0, 1.0, 1.0, 1.0, 0.18);
+    cairo_set_source(cr, rim);
+    cairo_stroke(cr);
+    cairo_pattern_destroy(rim);
+
+    double cancel_cx = lx + tb->cancel_ox + tb->cancel_w * 0.5;
+    double full_cx = lx + tb->full_ox + tb->full_w * 0.5;
+    overlay_icon_close(cr, cancel_cx, ly + tb->cancel_oy + 17.0);
+    overlay_caption(cr, "Cancel", cancel_cx, ly + tb->cancel_oy + 39.0, 9.5);
+    overlay_icon_monitor(cr, full_cx, ly + tb->full_oy + 17.0);
+    overlay_caption(cr, "Full", full_cx, ly + tb->full_oy + 39.0, 9.5);
+
+    overlay_font_apply(cr, 13.0, true);
+    cairo_text_extents_t te;
+    cairo_text_extents(cr, OVERLAY_CAPTURE, &te);
+    cairo_font_extents_t fe;
+    cairo_font_extents(cr, &fe);
+    double icon_d = 11.0, gap = 7.0;
+    double total = icon_d + gap + te.x_advance;
+    double start = cx + (cw - total) * 0.5;
+    double center_y = cy + ch * 0.5;
+    double ring_x = start + icon_d * 0.5;
+    cairo_new_path(cr);
+    cairo_set_line_width(cr, 1.6);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.95);
+    cairo_arc(cr, ring_x, center_y, 5.0, 0.0, 6.283185307179586);
+    cairo_stroke(cr);
+    cairo_arc(cr, ring_x, center_y, 2.0, 0.0, 6.283185307179586);
+    cairo_fill(cr);
+    double text_x = start + icon_d + gap;
+    double baseline = cy + (ch - (fe.ascent + fe.descent)) * 0.5 + fe.ascent;
+    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.32);
+    cairo_move_to(cr, text_x, baseline + 1.0);
+    cairo_show_text(cr, OVERLAY_CAPTURE);
+    cairo_set_source_rgba(cr, 0.97, 0.97, 0.99, 0.97);
+    cairo_move_to(cr, text_x, baseline);
+    cairo_show_text(cr, OVERLAY_CAPTURE);
+}
+
+static void overlay_draw_toolbar(Overlay *o, const OverlayToolbar *tb) {
+    overlay_draw_glass_panel(o, tb->tx, tb->ty, tb->tw, tb->th, 20, false,
+                             overlay_glass_toolbar_body, (void *)tb);
+}
+
+static void overlay_draw_hint(Overlay *o) {
+    int bx, by, tw, th;
+    overlay_hint_rect(o, &bx, &by, &tw, &th);
+    overlay_draw_glass(o, bx, by, tw, th, 18, false, OVERLAY_HINT, 12.5, false, 1);
+}
+
+static void overlay_draw_handle(Overlay *o, int cx, int cy) {
+    if (!o->snap || !o->snap->rgba) return;
+    int pad = 9;
+    int reach = (int)ceil(OVL_HANDLE_RADIUS) + pad;
+    int px0 = cx - reach, py0 = cy - reach;
+    int px1 = cx + reach + 1, py1 = cy + reach + 1;
+    if (px0 < 0) px0 = 0;
+    if (py0 < 0) py0 = 0;
+    if (px1 > o->w) px1 = o->w;
+    if (py1 > o->h) py1 = o->h;
+    int pw = px1 - px0, ph = py1 - py0;
+    if (pw <= 0 || ph <= 0) return;
+    uint8_t *buf = (uint8_t *)malloc((size_t)pw * (size_t)ph * 4u);
+    if (!buf) return;
+    overlay_fill_background(o, px0, py0, pw, ph, buf);
+    cairo_surface_t *surf = cairo_image_surface_create_for_data(buf, CAIRO_FORMAT_ARGB32, pw, ph, pw * 4);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        free(buf);
+        return;
+    }
+    cairo_t *cr = cairo_create(surf);
+    double lx = (double)(cx - px0), ly = (double)(cy - py0);
+    for (int layer = 4; layer >= 1; layer--) {
+        cairo_arc(cr, lx, ly + 1.0, OVL_HANDLE_RADIUS + (double)layer * 1.15, 0.0, 6.283185307179586);
+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.05);
+        cairo_fill(cr);
+    }
+    cairo_pattern_t *fill = cairo_pattern_create_linear(0.0, ly - OVL_HANDLE_RADIUS, 0.0, ly + OVL_HANDLE_RADIUS);
+    cairo_pattern_add_color_stop_rgba(fill, 0.0, 1.0, 1.0, 1.0, 1.0);
+    cairo_pattern_add_color_stop_rgba(fill, 1.0, 0.86, 0.87, 0.91, 1.0);
+    cairo_set_source(cr, fill);
+    cairo_arc(cr, lx, ly, OVL_HANDLE_RADIUS, 0.0, 6.283185307179586);
+    cairo_fill(cr);
+    cairo_pattern_destroy(fill);
+    cairo_set_line_width(cr, 1.0);
+    cairo_set_source_rgba(cr, 0.08, 0.08, 0.10, 0.22);
+    cairo_arc(cr, lx, ly, OVL_HANDLE_RADIUS - 0.35, 0.0, 6.283185307179586);
+    cairo_stroke(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(surf);
+    overlay_put_rgba_at(o->c, o->frame_pm, o->gc, px0, py0, pw, ph, o->scr->root_depth, buf);
+    cairo_surface_destroy(surf);
+    free(buf);
+}
+
+static void overlay_draw_selection_border(Overlay *o, int sx, int sy, int sw, int sh) {
+    overlay_set_gc(o, 0xF2F3F7u, 0xF2F3F7u, 2u);
+    xcb_rectangle_t border = { (int16_t)sx, (int16_t)sy, (uint16_t)sw, (uint16_t)sh };
+    xcb_poly_rectangle(o->c, o->frame_pm, o->gc, 1, &border);
+}
+
+// Repaint only the region affected by the previous and current selection so a
+// full-screen CopyArea is not sent for every pointer motion; the event loop
+// coalesces events into at most one repaint per frame.
+static void overlay_redraw(Overlay *o, bool full) {
+    int sx = o->sel_x, sy = o->sel_y, sw = o->sel_w, sh = o->sel_h;
+    bool have_sel = o->has_sel && sw > 0 && sh > 0;
+    if (have_sel) {
         if (sx < 0) { sw += sx; sx = 0; }
         if (sy < 0) { sh += sy; sy = 0; }
         if (sx + sw > o->w) sw = o->w - sx;
         if (sy + sh > o->h) sh = o->h - sy;
-        if (sw > 0 && sh > 0) {
-            xcb_copy_area(o->c, o->bright_pm, o->win, o->gc, (int16_t)sx, (int16_t)sy, (int16_t)sx, (int16_t)sy, (uint16_t)sw, (uint16_t)sh);
-            uint32_t red = 0xE5484Du, white = 0xF2F3F7u, dark = 0x140B0Eu;
-            overlay_set_gc(o, red, red, 2u);
-            xcb_rectangle_t border = { (int16_t)sx, (int16_t)sy, (uint16_t)sw, (uint16_t)sh };
-            xcb_poly_rectangle(o->c, o->win, o->gc, 1, &border);
-            // corner handles
-            overlay_set_gc(o, white, white, 1u);
-            int hs = 6;
-            xcb_rectangle_t handles[4] = {
-                { (int16_t)(sx - 3), (int16_t)(sy - 3), (uint16_t)hs, (uint16_t)hs },
-                { (int16_t)(sx + sw - 3), (int16_t)(sy - 3), (uint16_t)hs, (uint16_t)hs },
-                { (int16_t)(sx - 3), (int16_t)(sy + sh - 3), (uint16_t)hs, (uint16_t)hs },
-                { (int16_t)(sx + sw - 3), (int16_t)(sy + sh - 3), (uint16_t)hs, (uint16_t)hs },
-            };
-            xcb_poly_fill_rectangle(o->c, o->win, o->gc, 4, handles);
-            overlay_set_gc(o, red, red, 1u);
-            xcb_poly_fill_rectangle(o->c, o->win, o->gc, 4, handles);
+        if (sw <= 0 || sh <= 0) have_sel = false;
+    }
+    char lbl[128];
+    lbl[0] = '\0';
+    int lx = 0, ly = 0, lw = 0, lh = 0;
+    OverlayToolbar tb;
+    memset(&tb, 0, sizeof(tb));
+    if (have_sel) {
+        overlay_label_for(o, sx, sy, sw, sh, o->moved, lbl, sizeof(lbl), &lx, &ly, &lw, &lh);
+        overlay_toolbar_layout(o, sx, sy, sw, sh, &tb);
+    }
+    int hbx, hby, hbw, hbh;
+    overlay_hint_rect(o, &hbx, &hby, &hbw, &hbh);
 
-            char lbl[128];
-            if (o->moved) snprintf(lbl, sizeof(lbl), "%d x %d px", sw, sh);
-            else snprintf(lbl, sizeof(lbl), "%d x %d px  -  last selection (Enter or click to reuse)", sw, sh);
-            int ly = (sy > 28) ? sy - 26 : sy + 4;
-            overlay_label(o, sx, ly, lbl, white, dark);
+    DamageRect d;
+    damage_clear(&d);
+    if (full || !o->painted) {
+        damage_add(&d, 0, 0, o->w, o->h);
+    } else {
+        if (o->last_has) {
+            damage_add(&d, o->last_sel_x - OVL_SEL_MARGIN, o->last_sel_y - OVL_SEL_MARGIN,
+                       o->last_sel_w + OVL_SEL_MARGIN * 2, o->last_sel_h + OVL_SEL_MARGIN * 2);
+            damage_control(&d, o->last_label_x, o->last_label_y, o->last_label_w, o->last_label_h);
+        }
+        if (o->last_tb_w > 0) {
+            damage_control(&d, o->last_tb_x, o->last_tb_y, o->last_tb_w, o->last_tb_h);
+        }
+        if (have_sel) {
+            damage_add(&d, sx - OVL_SEL_MARGIN, sy - OVL_SEL_MARGIN,
+                       sw + OVL_SEL_MARGIN * 2, sh + OVL_SEL_MARGIN * 2);
+            damage_control(&d, lx, ly, lw, lh);
+            damage_control(&d, tb.tx, tb.ty, tb.tw, tb.th);
         }
     }
-    const char *hint = "Drag to select   |   Enter: reuse last selection   |   Esc / right-click: cancel";
-    int tw = (int)strlen(hint) * 6 + 24;
-    int bx = (o->w - tw) / 2;
-    int by = 14;
-    if (bx < 6) bx = 6;
-    xcb_rectangle_t bar = { (int16_t)bx, (int16_t)by, (uint16_t)tw, (uint16_t)28 };
-    overlay_set_gc(o, 0x140B0Eu, 0x140B0Eu, 1u);
-    xcb_poly_fill_rectangle(o->c, o->win, o->gc, 1, &bar);
-    overlay_set_gc(o, 0xE5484Du, 0x140B0Eu, 1u);
-    xcb_poly_rectangle(o->c, o->win, o->gc, 1, &bar);
-    if (o->font != XCB_NONE) {
-        overlay_set_gc(o, 0xF2F3F7u, 0x140B0Eu, 1u);
-        xcb_image_text_8(o->c, (uint8_t)strlen(hint), o->win, o->gc, (int16_t)(bx + 12), (int16_t)(by + 18), hint);
+    bool hint_touched = full || !o->painted ||
+        (d.x0 < hbx + hbw + OVL_GLASS_PAD && d.x1 > hbx - OVL_GLASS_PAD &&
+         d.y0 < hby + hbh + OVL_GLASS_PAD && d.y1 > hby - OVL_GLASS_PAD);
+    if (hint_touched) damage_control(&d, hbx, hby, hbw, hbh);
+    if (d.x0 < 0) d.x0 = 0;
+    if (d.y0 < 0) d.y0 = 0;
+    if (d.x1 > o->w) d.x1 = o->w;
+    if (d.y1 > o->h) d.y1 = o->h;
+    if (d.x1 <= d.x0 || d.y1 <= d.y0) return;
+
+    int dw = d.x1 - d.x0, dh = d.y1 - d.y0;
+    // Update the offscreen frame first, then publish the dirty rectangle to the
+    // window in one CopyArea request so the compositor never samples a half-drawn frame.
+    xcb_copy_area(o->c, o->dim_pm, o->frame_pm, o->gc,
+                  (int16_t)d.x0, (int16_t)d.y0, (int16_t)d.x0, (int16_t)d.y0,
+                  (uint16_t)dw, (uint16_t)dh);
+    if (have_sel) {
+        int ix0 = sx > d.x0 ? sx : d.x0;
+        int iy0 = sy > d.y0 ? sy : d.y0;
+        int ix1 = (sx + sw) < d.x1 ? (sx + sw) : d.x1;
+        int iy1 = (sy + sh) < d.y1 ? (sy + sh) : d.y1;
+        if (ix1 > ix0 && iy1 > iy0) {
+            xcb_copy_area(o->c, o->bright_pm, o->frame_pm, o->gc,
+                          (int16_t)ix0, (int16_t)iy0, (int16_t)ix0, (int16_t)iy0,
+                          (uint16_t)(ix1 - ix0), (uint16_t)(iy1 - iy0));
+        }
+        overlay_draw_glass(o, lx, ly, lw, lh, 9, false, lbl, 12.0, false, 0);
+        overlay_draw_toolbar(o, &tb);
+        overlay_draw_handle(o, sx, sy);
+        overlay_draw_handle(o, sx + sw, sy);
+        overlay_draw_handle(o, sx, sy + sh);
+        overlay_draw_handle(o, sx + sw, sy + sh);
     }
+    if (hint_touched) overlay_draw_hint(o);
+    if (have_sel) overlay_draw_selection_border(o, sx, sy, sw, sh);
+    xcb_copy_area(o->c, o->frame_pm, o->win, o->gc,
+                  (int16_t)d.x0, (int16_t)d.y0, (int16_t)d.x0, (int16_t)d.y0,
+                  (uint16_t)dw, (uint16_t)dh);
     xcb_flush(o->c);
+
+    o->painted = true;
+    o->last_has = have_sel;
+    if (have_sel) {
+        o->last_sel_x = sx; o->last_sel_y = sy; o->last_sel_w = sw; o->last_sel_h = sh;
+        o->last_label_x = lx; o->last_label_y = ly; o->last_label_w = lw; o->last_label_h = lh;
+        o->last_tb_x = tb.tx; o->last_tb_y = tb.ty; o->last_tb_w = tb.tw; o->last_tb_h = tb.th;
+    } else {
+        o->last_label_w = 0; o->last_label_h = 0;
+        o->last_tb_w = 0; o->last_tb_h = 0;
+    }
 }
 
 static void overlay_cleanup(Overlay *o) {
     if (o->c) {
         if (o->win) xcb_destroy_window(o->c, o->win);
+        if (o->frame_pm) xcb_free_pixmap(o->c, o->frame_pm);
         if (o->dim_pm) xcb_free_pixmap(o->c, o->dim_pm);
         if (o->bright_pm) xcb_free_pixmap(o->c, o->bright_pm);
         if (o->gc) xcb_free_gc(o->c, o->gc);
-        if (o->font) xcb_close_font(o->c, o->font);
         if (o->cursor) xcb_free_cursor(o->c, o->cursor);
         xcb_flush(o->c);
         xcb_disconnect(o->c);
@@ -552,9 +1440,11 @@ static void overlay_cleanup(Overlay *o) {
 }
 
 // Returns true when the user confirmed a selection; rect is filled in (clamped to screen).
-static bool run_overlay(const Snapshot *snap, const int *last_rect, int *out_x, int *out_y, int *out_w, int *out_h) {
+static bool run_overlay(const Snapshot *snap, const int *last_rect, int *out_x, int *out_y, int *out_w, int *out_h, bool *out_full) {
+    if (out_full) *out_full = false;
     Overlay o;
     memset(&o, 0, sizeof(o));
+    o.snap = snap;
     o.w = snap->w;
     o.h = snap->h;
     const char *disp = getenv("DISPLAY");
@@ -568,8 +1458,10 @@ static bool run_overlay(const Snapshot *snap, const int *last_rect, int *out_x, 
 
     o.dim_pm = xcb_generate_id(o.c);
     o.bright_pm = xcb_generate_id(o.c);
+    o.frame_pm = xcb_generate_id(o.c);
     xcb_create_pixmap(o.c, o.scr->root_depth, o.dim_pm, o.scr->root, (uint16_t)o.w, (uint16_t)o.h);
     xcb_create_pixmap(o.c, o.scr->root_depth, o.bright_pm, o.scr->root, (uint16_t)o.w, (uint16_t)o.h);
+    xcb_create_pixmap(o.c, o.scr->root_depth, o.frame_pm, o.scr->root, (uint16_t)o.w, (uint16_t)o.h);
     o.gc = xcb_generate_id(o.c);
     xcb_create_gc(o.c, o.gc, o.dim_pm, 0, NULL);
 
@@ -585,9 +1477,10 @@ static bool run_overlay(const Snapshot *snap, const int *last_rect, int *out_x, 
         dim[i * 4 + 2] = (uint8_t)((r * 78u) / 255u);
         dim[i * 4 + 3] = 255u;
     }
-    xcb_put_image(o.c, XCB_IMAGE_FORMAT_Z_PIXMAP, o.dim_pm, o.gc, (uint16_t)o.w, (uint16_t)o.h, 0, 0, 0, o.scr->root_depth, (uint32_t)(npix * 4u), dim);
-    xcb_put_image(o.c, XCB_IMAGE_FORMAT_Z_PIXMAP, o.bright_pm, o.gc, (uint16_t)o.w, (uint16_t)o.h, 0, 0, 0, o.scr->root_depth, (uint32_t)(npix * 4u), bright);
+    bool uploaded = overlay_put_rgba(o.c, o.dim_pm, o.gc, o.w, o.h, o.scr->root_depth, dim) &&
+                    overlay_put_rgba(o.c, o.bright_pm, o.gc, o.w, o.h, o.scr->root_depth, bright);
     free(dim); free(bright);
+    if (!uploaded) { overlay_cleanup(&o); return false; }
 
     o.win = xcb_generate_id(o.c);
     uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK;
@@ -605,9 +1498,6 @@ static bool run_overlay(const Snapshot *snap, const int *last_rect, int *out_x, 
     xcb_close_font(o.c, cfont);
     xcb_change_window_attributes(o.c, o.win, XCB_CW_CURSOR, &o.cursor);
 
-    o.font = xcb_generate_id(o.c);
-    xcb_open_font(o.c, o.font, strlen("fixed"), "fixed");
-
     // Start from the remembered selection, clamped to the current screen.
     if (last_rect && last_rect[2] > 0 && last_rect[3] > 0) {
         int x = last_rect[0], y = last_rect[1], w = last_rect[2], h = last_rect[3];
@@ -624,6 +1514,7 @@ static bool run_overlay(const Snapshot *snap, const int *last_rect, int *out_x, 
 
     keymap_load(o.c, &o.km);
     o.have_km = o.km.syms != NULL;
+    overlay_pick_monitor(&o);
 
     xcb_map_window(o.c, o.win);
     xcb_grab_keyboard(o.c, 0, o.win, XCB_CURRENT_TIME, XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC);
@@ -631,88 +1522,228 @@ static bool run_overlay(const Snapshot *snap, const int *last_rect, int *out_x, 
     xcb_flush(o.c);
 
     bool confirmed = false;
+    bool full_choice = false;
     bool done = false;
+    bool dirty = true;
+    bool full_redraw = true;
+    int64_t next_frame = 0;
     while (!done && !is_shutdown()) {
-        struct pollfd pfd = { .fd = xcb_get_file_descriptor(o.c), .events = POLLIN };
-        int pr = poll(&pfd, 1, 80);
-        if (pr <= 0) {
-            if (xcb_connection_has_error(o.c)) break;
-            continue;
+        int wait_ms = 80;
+        if (dirty) {
+            int64_t remain = next_frame - mono_ms();
+            if (remain < 0) remain = 0;
+            if (remain > 80) remain = 80;
+            wait_ms = (int)remain;
         }
-        xcb_generic_event_t *ev;
-        while ((ev = xcb_poll_for_event(o.c)) != NULL) {
-            uint8_t type = ev->response_type & 0x7fu;
-            if (type == XCB_EXPOSE) {
-                overlay_redraw(&o);
-            } else if (type == XCB_MOTION_NOTIFY) {
-                xcb_motion_notify_event_t *m = (xcb_motion_notify_event_t *)ev;
-                if (o.dragging) {
-                    int dx = (int)m->event_x - o.press_x, dy = (int)m->event_y - o.press_y;
-                    if (!o.moved && (dx > 3 || dx < -3 || dy > 3 || dy < -3)) o.moved = true;
-                    if (o.moved) {
+        struct pollfd pfd = { .fd = xcb_get_file_descriptor(o.c), .events = POLLIN };
+        int pr = poll(&pfd, 1, wait_ms);
+        if (pr > 0) {
+            xcb_generic_event_t *ev;
+            while ((ev = xcb_poll_for_event(o.c)) != NULL) {
+                uint8_t type = ev->response_type & 0x7fu;
+                if (type == XCB_EXPOSE) {
+                    full_redraw = true;
+                    dirty = true;
+                } else if (type == XCB_MOTION_NOTIFY) {
+                    xcb_motion_notify_event_t *m = (xcb_motion_notify_event_t *)ev;
+                    int px = (int)m->event_x, py = (int)m->event_y;
+                    if (o.drag_mode == OVL_DRAG_CREATE) {
+                        int dx = px - o.press_x, dy = py - o.press_y;
+                        if (!o.moved && (dx > 3 || dx < -3 || dy > 3 || dy < -3)) o.moved = true;
+                        if (o.moved) {
+                            int rx, ry, rw, rh;
+                            overlay_rect_norm(&o, o.press_x, o.press_y, px, py, &rx, &ry, &rw, &rh);
+                            if (rx != o.sel_x || ry != o.sel_y || rw != o.sel_w || rh != o.sel_h || !o.has_sel) {
+                                o.sel_x = rx; o.sel_y = ry; o.sel_w = rw; o.sel_h = rh;
+                                o.has_sel = true;
+                                dirty = true;
+                            }
+                        }
+                    } else if (o.drag_mode == OVL_DRAG_MOVE) {
+                        int nx = o.start_sel_x + (px - o.press_x);
+                        int ny = o.start_sel_y + (py - o.press_y);
+                        int max_x = o.w - o.start_sel_w, max_y = o.h - o.start_sel_h;
+                        if (max_x < 0) max_x = 0;
+                        if (max_y < 0) max_y = 0;
+                        if (nx < 0) nx = 0;
+                        if (ny < 0) ny = 0;
+                        if (nx > max_x) nx = max_x;
+                        if (ny > max_y) ny = max_y;
+                        if (nx != o.sel_x || ny != o.sel_y) {
+                            o.sel_x = nx; o.sel_y = ny;
+                            o.has_sel = true;
+                            o.moved = true;
+                            dirty = true;
+                        }
+                    } else if (o.drag_mode == OVL_DRAG_RESIZE) {
                         int rx, ry, rw, rh;
-                        overlay_rect_norm(&o, o.press_x, o.press_y, m->event_x, m->event_y, &rx, &ry, &rw, &rh);
-                        if (rx != o.sel_x || ry != o.sel_y || rw != o.sel_w || rh != o.sel_h || !o.has_sel) {
+                        overlay_rect_norm(&o, px, py, o.fixed_x, o.fixed_y, &rx, &ry, &rw, &rh);
+                        if (rx != o.sel_x || ry != o.sel_y || rw != o.sel_w || rh != o.sel_h) {
                             o.sel_x = rx; o.sel_y = ry; o.sel_w = rw; o.sel_h = rh;
                             o.has_sel = true;
-                            overlay_redraw(&o);
+                            o.moved = true;
+                            dirty = true;
                         }
                     }
-                }
-            } else if (type == XCB_BUTTON_PRESS) {
-                xcb_button_press_event_t *b = (xcb_button_press_event_t *)ev;
-                if (b->detail == 3u || b->detail == 2u) {
-                    done = true;
-                    break;
-                }
-                if (b->detail == 1u) {
-                    o.press_x = b->event_x;
-                    o.press_y = b->event_y;
-                    o.dragging = true;
-                    o.moved = false;
-                    o.reuse_candidate = o.has_sel &&
-                        b->event_x >= o.sel_x && b->event_x < o.sel_x + o.sel_w &&
-                        b->event_y >= o.sel_y && b->event_y < o.sel_y + o.sel_h;
-                }
-            } else if (type == XCB_BUTTON_RELEASE) {
-                xcb_button_release_event_t *b = (xcb_button_release_event_t *)ev;
-                if (b->detail == 1u && o.dragging) {
-                    o.dragging = false;
-                    if (o.moved) {
-                        int rx, ry, rw, rh;
-                        overlay_rect_norm(&o, o.press_x, o.press_y, b->event_x, b->event_y, &rx, &ry, &rw, &rh);
-                        if (rw >= 4 && rh >= 4) {
-                            o.sel_x = rx; o.sel_y = ry; o.sel_w = rw; o.sel_h = rh;
-                            confirmed = true;
-                            done = true;
-                            break;
-                        }
-                    } else if (o.reuse_candidate) {
-                        confirmed = true;
+                } else if (type == XCB_BUTTON_PRESS) {
+                    xcb_button_press_event_t *b = (xcb_button_press_event_t *)ev;
+                    if (b->detail == 3u || b->detail == 2u) {
                         done = true;
+                        free(ev);
                         break;
                     }
-                    o.reuse_candidate = false;
+                    if (b->detail == 1u) {
+                        int px = (int)b->event_x, py = (int)b->event_y;
+                        o.press_x = px;
+                        o.press_y = py;
+                        o.moved = false;
+                        o.drag_mode = OVL_DRAG_NONE;
+                        int button_action = OVL_DRAG_NONE;
+                        if (o.has_sel) {
+                            OverlayToolbar tb;
+                            overlay_toolbar_layout(&o, o.sel_x, o.sel_y, o.sel_w, o.sel_h, &tb);
+                            if (overlay_point_in(px, py, tb.tx + tb.cancel_ox, tb.ty + tb.cancel_oy, tb.cancel_w, tb.cancel_h)) {
+                                button_action = OVL_DRAG_CANCEL;
+                            } else if (overlay_point_in(px, py, tb.tx + tb.capture_ox, tb.ty + tb.capture_oy, tb.capture_w, tb.capture_h)) {
+                                button_action = OVL_DRAG_CAPTURE;
+                            } else if (overlay_point_in(px, py, tb.tx + tb.full_ox, tb.ty + tb.full_oy, tb.full_w, tb.full_h)) {
+                                button_action = OVL_DRAG_FULL;
+                            }
+                        }
+                        if (button_action != OVL_DRAG_NONE) {
+                            o.drag_mode = button_action;
+                        } else if (o.has_sel && overlay_hit_handle(&o, px, py) >= 0) {
+                            int corner = overlay_hit_handle(&o, px, py);
+                            o.drag_mode = OVL_DRAG_RESIZE;
+                            int x0 = o.sel_x, y0 = o.sel_y;
+                            int x1 = o.sel_x + o.sel_w - 1;
+                            int y1 = o.sel_y + o.sel_h - 1;
+                            if (corner == 0) { o.fixed_x = x1; o.fixed_y = y1; }
+                            else if (corner == 1) { o.fixed_x = x0; o.fixed_y = y1; }
+                            else if (corner == 2) { o.fixed_x = x1; o.fixed_y = y0; }
+                            else { o.fixed_x = x0; o.fixed_y = y0; }
+                        } else if (o.has_sel && overlay_point_in(px, py, o.sel_x, o.sel_y, o.sel_w, o.sel_h)) {
+                            o.drag_mode = OVL_DRAG_MOVE;
+                            o.start_sel_x = o.sel_x;
+                            o.start_sel_y = o.sel_y;
+                            o.start_sel_w = o.sel_w;
+                            o.start_sel_h = o.sel_h;
+                        } else {
+                            o.drag_mode = OVL_DRAG_CREATE;
+                            o.prev_has = o.has_sel;
+                            o.prev_x = o.sel_x;
+                            o.prev_y = o.sel_y;
+                            o.prev_w = o.sel_w;
+                            o.prev_h = o.sel_h;
+                            o.prev_moved = o.moved;
+                        }
+                    }
+                } else if (type == XCB_BUTTON_RELEASE) {
+                    xcb_button_release_event_t *b = (xcb_button_release_event_t *)ev;
+                    if (b->detail == 1u && o.drag_mode != OVL_DRAG_NONE) {
+                        int mode = o.drag_mode;
+                        int px = (int)b->event_x, py = (int)b->event_y;
+                        o.drag_mode = OVL_DRAG_NONE;
+                        if (mode == OVL_DRAG_CREATE) {
+                            int rx = o.sel_x, ry = o.sel_y, rw = o.sel_w, rh = o.sel_h;
+                            if (o.moved) {
+                                overlay_rect_norm(&o, o.press_x, o.press_y, px, py, &rx, &ry, &rw, &rh);
+                            }
+                            if (o.moved && rw >= 4 && rh >= 4) {
+                                o.sel_x = rx; o.sel_y = ry; o.sel_w = rw; o.sel_h = rh;
+                                o.has_sel = true;
+                                o.moved = true;
+                            } else {
+                                o.has_sel = o.prev_has;
+                                o.sel_x = o.prev_x; o.sel_y = o.prev_y;
+                                o.sel_w = o.prev_w; o.sel_h = o.prev_h;
+                                o.moved = o.prev_moved;
+                            }
+                            dirty = true;
+                        } else if (mode == OVL_DRAG_MOVE) {
+                            int nx = o.start_sel_x + (px - o.press_x);
+                            int ny = o.start_sel_y + (py - o.press_y);
+                            int max_x = o.w - o.start_sel_w, max_y = o.h - o.start_sel_h;
+                            if (max_x < 0) max_x = 0;
+                            if (max_y < 0) max_y = 0;
+                            if (nx < 0) nx = 0;
+                            if (ny < 0) ny = 0;
+                            if (nx > max_x) nx = max_x;
+                            if (ny > max_y) ny = max_y;
+                            if (nx != o.sel_x || ny != o.sel_y) {
+                                o.sel_x = nx; o.sel_y = ny;
+                                o.moved = true;
+                            }
+                            dirty = true;
+                        } else if (mode == OVL_DRAG_RESIZE) {
+                            int rx, ry, rw, rh;
+                            overlay_rect_norm(&o, px, py, o.fixed_x, o.fixed_y, &rx, &ry, &rw, &rh);
+                            if (rx != o.sel_x || ry != o.sel_y || rw != o.sel_w || rh != o.sel_h) {
+                                o.sel_x = rx; o.sel_y = ry; o.sel_w = rw; o.sel_h = rh;
+                                o.moved = true;
+                            }
+                            dirty = true;
+                        } else if (mode == OVL_DRAG_CAPTURE || mode == OVL_DRAG_CANCEL || mode == OVL_DRAG_FULL) {
+                            OverlayToolbar tb;
+                            overlay_toolbar_layout(&o, o.sel_x, o.sel_y, o.sel_w, o.sel_h, &tb);
+                            if (mode == OVL_DRAG_CAPTURE &&
+                                overlay_point_in(px, py, tb.tx + tb.capture_ox, tb.ty + tb.capture_oy, tb.capture_w, tb.capture_h)) {
+                                confirmed = true;
+                                done = true;
+                                free(ev);
+                                break;
+                            }
+                            if (mode == OVL_DRAG_FULL &&
+                                overlay_point_in(px, py, tb.tx + tb.full_ox, tb.ty + tb.full_oy, tb.full_w, tb.full_h)) {
+                                confirmed = true;
+                                full_choice = true;
+                                done = true;
+                                free(ev);
+                                break;
+                            }
+                            if (mode == OVL_DRAG_CANCEL &&
+                                overlay_point_in(px, py, tb.tx + tb.cancel_ox, tb.ty + tb.cancel_oy, tb.cancel_w, tb.cancel_h)) {
+                                done = true;
+                                free(ev);
+                                break;
+                            }
+                        }
+                    }
+                } else if (type == XCB_KEY_PRESS) {
+                    xcb_key_press_event_t *k = (xcb_key_press_event_t *)ev;
+                    xcb_keysym_t sym = o.have_km ? keymap_keysym(&o.km, k->detail) : 0;
+                    if (sym == 0xFF1Bu) { // Escape
+                        done = true;
+                        free(ev);
+                        break;
+                    }
+                    if ((sym == 0xFF0Du || sym == 0xFF8Du) && o.has_sel) { // Return / KP_Enter
+                        confirmed = true;
+                        done = true;
+                        free(ev);
+                        break;
+                    }
                 }
-            } else if (type == XCB_KEY_PRESS) {
-                xcb_key_press_event_t *k = (xcb_key_press_event_t *)ev;
-                xcb_keysym_t sym = o.have_km ? keymap_keysym(&o.km, k->detail) : 0;
-                if (sym == 0xFF1Bu) { // Escape
-                    done = true;
-                    break;
-                }
-                if ((sym == 0xFF0Du || sym == 0xFF8Du) && o.has_sel) { // Return / KP_Enter
-                    confirmed = true;
-                    done = true;
-                    break;
-                }
+                free(ev);
             }
-            free(ev);
         }
         if (done) break;
+        if (xcb_connection_has_error(o.c)) break;
+        if (dirty) {
+            int64_t now = mono_ms();
+            if (full_redraw || now >= next_frame) {
+                overlay_redraw(&o, full_redraw);
+                dirty = false;
+                full_redraw = false;
+                next_frame = mono_ms() + 16;
+            }
+        }
     }
 
-    if (confirmed) {
+    if (confirmed && full_choice) {
+        if (out_full) *out_full = true;
+        *out_x = 0; *out_y = 0; *out_w = o.w; *out_h = o.h;
+    } else if (confirmed) {
         int x = o.sel_x, y = o.sel_y, w = o.sel_w, h = o.sel_h;
         if (x < 0) { w += x; x = 0; }
         if (y < 0) { h += y; y = 0; }
@@ -807,10 +1838,16 @@ static void *capture_thread_main(void *arg) {
         lx = g.last_x; ly = g.last_y; lw = g.last_w; lh = g.last_h; lvalid = g.last_valid;
         pthread_mutex_unlock(&g.mu);
 
-        // Hide the app window before grabbing so it never appears in the screenshot.
+        // Optionally hide the app window before grabbing so it never appears in the
+        // screenshot. Off by default: keep an open window visible for troubleshooting.
         bool was_visible = own_window_viewable();
-        if (g.host != 0u) blood_ui_set_visible(g.host, 0u);
-        sleep_ms(90);
+        pthread_mutex_lock(&g.mu);
+        bool auto_hide = g.auto_hide_on_capture;
+        pthread_mutex_unlock(&g.mu);
+        if (auto_hide) {
+            if (g.host != 0u) blood_ui_set_visible(g.host, 0u);
+            sleep_ms(90);
+        }
 
         Snapshot snap;
         if (!grab_screen(&snap)) {
@@ -846,8 +1883,14 @@ static void *capture_thread_main(void *arg) {
             pthread_mutex_unlock(&g.mu);
             int last_rect[4] = { lx, ly, lw, lh };
             int rx = 0, ry = 0, rw = 0, rh = 0;
-            bool ok = run_overlay(&snap, lvalid ? last_rect : NULL, &rx, &ry, &rw, &rh);
-            if (ok) {
+            bool full_choice = false;
+            bool ok = run_overlay(&snap, lvalid ? last_rect : NULL, &rx, &ry, &rw, &rh, &full_choice);
+            if (ok && full_choice) {
+                int sw = snap.w, sh = snap.h;
+                bool wrote = write_raw_rgba(raw_path, snap.rgba, sw, sh);
+                snapshot_free(&snap);
+                finish_capture_request(wrote ? (int)SHOT_EV_CAPTURE_FULL : (int)SHOT_EV_CAPTURE_FAILED, 0, 0, sw, sh, false);
+            } else if (ok) {
                 uint8_t *crop = crop_rgba(&snap, rx, ry, rw, rh);
                 snapshot_free(&snap);
                 bool wrote = crop && write_raw_rgba(raw_path, crop, rw, rh);
@@ -1757,22 +2800,27 @@ static bool render_markup_internal(const char *base_path, const char *out_path, 
                     } else if (kind == 2) { // arrow
                         double dx = x2 - x1, dy = y2 - y1;
                         double len = hypot(dx, dy);
-                        cairo_move_to(cr, x1, y1);
-                        cairo_line_to(cr, x2, y2);
-                        cairo_stroke(cr);
                         if (len > 1.0) {
                             double ux = dx / len, uy = dy / len;
                             double head = width * 4.2 + 6.0;
                             if (head > len * 0.55) head = len * 0.55;
                             if (head < 6.0) head = 6.0;
+                            if (head > len) head = len;
                             double half = head * 0.52;
                             double bx = x2 - ux * head, by = y2 - uy * head;
+                            cairo_move_to(cr, x1, y1);
+                            cairo_line_to(cr, bx, by);
+                            cairo_stroke(cr);
                             double px = -uy * half, py = ux * half;
                             cairo_move_to(cr, x2, y2);
                             cairo_line_to(cr, bx + px, by + py);
                             cairo_line_to(cr, bx - px, by - py);
                             cairo_close_path(cr);
                             cairo_fill(cr);
+                        } else {
+                            cairo_move_to(cr, x1, y1);
+                            cairo_line_to(cr, x2, y2);
+                            cairo_stroke(cr);
                         }
                     } else if (kind == 3) { // rectangle
                         double rx = x1 < x2 ? x1 : x2, ry = y1 < y2 ? y1 : y2;
@@ -2162,6 +3210,7 @@ uint64_t bloodshot_host_init(uint64_t host) {
     if (pthread_create(&g.tray_thread, NULL, tray_thread_main, NULL) == 0) g.tray_started = true;
     if (pthread_create(&g.capture_thread, NULL, capture_thread_main, NULL) == 0) g.capture_started = true;
     if (pthread_create(&g.hotkey_thread, NULL, hotkey_thread_main, NULL) == 0) g.hotkey_started = true;
+    if (pthread_create(&g.clipboard_thread, NULL, clipboard_thread_main, NULL) == 0) g.clipboard_started = true;
     if (g_instance_sock >= 0 && !g_instance_thread_started) {
         if (pthread_create(&g_instance_thread, NULL, instance_thread_main, NULL) == 0) g_instance_thread_started = true;
     }
@@ -2179,7 +3228,13 @@ void bloodshot_host_shutdown(void) {
     if (g.tray_started) { pthread_join(g.tray_thread, NULL); g.tray_started = false; }
     if (g.hotkey_started) { pthread_join(g.hotkey_thread, NULL); g.hotkey_started = false; }
     if (g.capture_started) { pthread_join(g.capture_thread, NULL); g.capture_started = false; }
+    if (g.clipboard_started) { pthread_join(g.clipboard_thread, NULL); g.clipboard_started = false; }
     if (g_instance_thread_started) { pthread_join(g_instance_thread, NULL); g_instance_thread_started = false; }
+    pthread_mutex_lock(&g.mu);
+    free(g_clip_data);
+    g_clip_data = NULL;
+    g_clip_len = 0u;
+    pthread_mutex_unlock(&g.mu);
     if (g_instance_sock >= 0) { close(g_instance_sock); g_instance_sock = -1; }
     if (g_instance_sock_path[0]) { unlink(g_instance_sock_path); g_instance_sock_path[0] = '\0'; }
     if (g_instance_lock_fd >= 0) { close(g_instance_lock_fd); g_instance_lock_fd = -1; }
@@ -2192,13 +3247,15 @@ void bloodshot_host_shutdown(void) {
 void bloodshot_host_configure(const uint8_t *hotkey, size_t hotkey_len, uint64_t mode,
                               const uint8_t *runtime_dir, size_t runtime_len,
                               const uint8_t *save_dir, size_t save_len,
-                              int64_t lx, int64_t ly, int64_t lw, int64_t lh) {
+                              int64_t lx, int64_t ly, int64_t lw, int64_t lh,
+                              uint64_t auto_hide) {
     pthread_mutex_lock(&g.mu);
     char old_hk[64];
     snprintf(old_hk, sizeof(old_hk), "%s", g.hotkey);
     copy_cstr(g.hotkey, sizeof(g.hotkey), hotkey, hotkey_len);
     if (g.hotkey[0] == '\0') snprintf(g.hotkey, sizeof(g.hotkey), "Ctrl+Alt+S");
     g.mode = mode > 2u ? 0u : mode;
+    g.auto_hide_on_capture = auto_hide != 0u;
     if (runtime_dir && runtime_len > 0u) copy_cstr(g.runtime_dir, sizeof(g.runtime_dir), runtime_dir, runtime_len);
     if (save_dir) copy_cstr(g.save_dir, sizeof(g.save_dir), save_dir, save_len);
     g.last_x = (int)lx; g.last_y = (int)ly; g.last_w = (int)lw; g.last_h = (int)lh;

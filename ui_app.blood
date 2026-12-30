@@ -4,6 +4,7 @@ namespace bloodshot.ui_app
 @derive(Copy, Eq, Show)
 pub enum Page {
     Viewer
+    Edit
     Settings
 }
 
@@ -27,6 +28,9 @@ pub enum Msg {
     ClearOps
     Save
     SaveCopy
+    CopyClipboard
+    DeleteRequest
+    DeleteConfirm
     OpenFolder
     HideWindow
     Quit
@@ -39,15 +43,30 @@ pub enum Msg {
     HotkeyCaptured(str)
     HotkeyCancel
     ForgetSelection
+    ClipboardToggle(bool)
+    AutoHideToggle(bool)
     AutostartToggle(bool)
     OpenLast
     ClearNotice
     PageSettings
+    ZoomIn
+    ZoomOut
+    ZoomReset
+    ZoomWheel(f32)
+    PanBy(f32, f32)
+    PanStart(f32, f32)
+    PanMove(f32, f32)
+    PanEnd
+    RecentPick(str)
+    ViewerStep(i64)
+    RecentRefresh
+    ToggleEditSide
+    ToggleRecent
 }
 
 pub struct App {
     pub host: u64 = 0u64
-    pub cfg: bloodshot.model.Config = bloodshot.model.Config {}
+    pub config: bloodshot.model.Config = bloodshot.model.Config {}
     pub config_dir: str = ""
     pub data_dir: str = ""
     pub runtime_dir: str = ""
@@ -81,22 +100,159 @@ pub struct App {
     pub text_scale: f32 = 1.0
     pub draft_active: bool = false
     pub draft: bloodshot.markup.Op = bloodshot.markup.Op {}
+    pub dragging_text: bool = false
+    pub drag_text_ix: u64 = 0u64
+    pub drag_text_dx: f32 = 0.0
+    pub drag_text_dy: f32 = 0.0
+    pub drag_text_pushed: bool = false
     pub recording_hotkey: bool = false
     pub notice: str = ""
     pub notice_kind: u64 = 0u64
+    pub notice_until: u64 = 0u64
     pub autostart: bool = false
     pub quit_requested: bool = false
+    pub delete_armed: bool = false
     pub quality_drag: f32 = 90.0
+    pub zoom: f32 = 1.0
+    pub pan_x: f32 = 0.0
+    pub pan_y: f32 = 0.0
+    pub panning: bool = false
+    pub pan_press_x: f32 = 0.0
+    pub pan_press_y: f32 = 0.0
+    pub pan_start_x: f32 = 0.0
+    pub pan_start_y: f32 = 0.0
+    pub edit_open: bool = true
+    pub recent_open: bool = true
+    pub recent: Vec<bloodshot.ui_app.RecentShot> = []
 }
 
-pub fn set_notice(mut app: App, kind: u64, text: str) {
+pub const ZOOM_MIN: f32 = 0.25
+pub const ZOOM_MAX: f32 = 4.0
+pub const ZOOM_STEP: f32 = 1.25
+pub const RECENT_LIMIT: u64 = 80u64
+pub const THUMB_MAX_W: u64 = 112u64
+pub const THUMB_MAX_H: u64 = 76u64
+pub const THUMB_SYNC_COUNT: u64 = 6u64
+pub const NOTICE_DURATION_NS: u64 = 4_000_000_000u64
+
+pub fn clamp_zoom(z: f32) -> f32 {
+    bloodshot.util.clamp_f32(z, bloodshot.ui_app.ZOOM_MIN, bloodshot.ui_app.ZOOM_MAX)
+}
+
+pub fn zoom_label(scale: f32) -> str {
+    let pct = std.f32.round(scale * 100.0).to_u64()
+    "${pct}%"
+}
+
+@derive(Eq)
+pub struct RecentShot {
+    pub path: str = ""
+    pub modified: i64 = 0
+    pub bytes: u64 = 0
+    pub modified_text: str = ""
+    pub thumb: ui.ImageId = ui.ImageId.none()
+    pub thumb_w: u64 = 0
+    pub thumb_h: u64 = 0
+    pub thumb_tried: bool = false
+}
+
+pub fn format_time_ns(ns: i64) -> str needs { std.sys.Clock } {
+    let ts = std.time.Timestamp { ns }
+    let dt = std.time.local(ts) catch { std.sys.IoError { .. } => std.time.utc(ts) }
+    std.time.format_civil(dt, "%Y-%m-%d %H:%M")
+}
+
+pub fn is_image_name(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".webp")
+}
+
+/// Lists screenshot files in `dir`, newest first.
+pub fn scan_recent(dir: str, limit: u64) -> Vec<RecentShot> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<RecentShot> = []
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return out }
+    for e in entries {
+        if (e.name.starts_with(".") || !bloodshot.ui_app.is_image_name(e.name)) {
+            continue
+        }
+        let full = std.path.join(dir, e.name)
+        let meta = std.sys.Fs.lstat(full) catch { std.sys.IoError { .. } => continue }
+        if (!(meta.kind is std.sys.FileKind.File)) {
+            continue
+        }
+        let when = bloodshot.ui_app.format_time_ns(meta.modified.ns)
+        out.push(bloodshot.ui_app.RecentShot { path: full, modified: meta.modified.ns, bytes: meta.len, modified_text: when })
+    }
+    out.sort_by(|a: bloodshot.ui_app.RecentShot, b: bloodshot.ui_app.RecentShot| -> std.Ordering {
+        if (a.modified > b.modified) {
+            .Less
+        } else if (a.modified < b.modified) {
+            .Greater
+        } else if (a.path > b.path) {
+            .Less
+        } else if (a.path < b.path) {
+            .Greater
+        } else {
+            .Equal
+        }
+    })
+    if (out.len() > limit) {
+        out.truncate(limit)
+    }
+    out
+}
+
+/// Returns the recent-list index reached by stepping forward (+1) or back (-1) from
+/// `current`. The recent list is newest first, so forward moves down the list to older shots.
+pub fn step_target(current: str, shots: Vec<RecentShot>, delta: i64) -> Option<u64> {
+    if (shots.len() == 0u64 || delta == 0i64) {
+        return .None
+    }
+    let found: Option<u64> = .None
+    for i in 0..shots.len() {
+        if (shots[i].path == current) {
+            found = .Some(i)
+            break
+        }
+    }
+    match found {
+        .Some(ix) => {
+            if (delta > 0i64) {
+                if (ix + 1u64 < shots.len()) { .Some(ix + 1u64) } else { .None }
+            } else {
+                if (ix > 0u64) { .Some(ix - 1u64) } else { .None }
+            }
+        }
+        .None => {
+            if (delta > 0i64) { .Some(0u64) } else { .Some(shots.len() - 1u64) }
+        }
+    }
+}
+
+/// Maps a wheel event to a Viewer step: down/right is forward (+1), up/left is back (-1).
+/// Diagonal deltas follow the dominant axis; near-zero noise does nothing.
+pub fn wheel_step(dx: f32, dy: f32) -> i64 {
+    let ax = if (dx < 0.0) { 0.0 - dx } else { dx }
+    let ay = if (dy < 0.0) { 0.0 - dy } else { dy }
+    if (ay >= ax && ay > 0.0) {
+        if (dy > 0.0) { 1i64 } else { -1i64 }
+    } else if (ax > 0.0) {
+        if (dx > 0.0) { 1i64 } else { -1i64 }
+    } else {
+        0i64
+    }
+}
+
+pub fn set_notice(mut app: App, kind: u64, text: str) needs { std.sys.Clock } {
     app.notice_kind = kind
     app.notice = text.clone()
+    app.notice_until = std.sys.Clock.now() + bloodshot.ui_app.NOTICE_DURATION_NS
 }
 
 pub fn clear_notice(mut app: App) {
     app.notice = ""
     app.notice_kind = 0u64
+    app.notice_until = 0u64
 }
 
 pub fn format_from_path(path: str) -> bloodshot.model.ImageFormat {
@@ -118,17 +274,17 @@ pub fn ensure_font(dir: str) -> str needs { std.sys.Fs, std.sys.Env } {
         }
     }
     let target = std.path.join(std.path.join(dir, "assets"), "BloodMono.ttf")
-    let have = std.sys.Fs.exists(target) catch { _ => false }
+    let have = std.sys.Fs.exists(target) catch { std.sys.IoError { .. } => false }
     if (have) {
         return target
     }
     let bundled = "assets/BloodMono.ttf"
-    let bundled_ok = std.sys.Fs.exists(bundled) catch { _ => false }
+    let bundled_ok = std.sys.Fs.exists(bundled) catch { std.sys.IoError { .. } => false }
     if (bundled_ok) {
-        let bytes = std.sys.Fs.read(bundled) catch { _ => return "" }
+        let bytes = std.sys.Fs.read(bundled) catch { std.sys.IoError { .. } => return "" }
         let parent = std.path.join(dir, "assets")
-        std.sys.Fs.make_dir_all(parent) catch { _ => return "" }
-        std.sys.Fs.write_atomic(target, bytes) catch { _ => return "" }
+        std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => return "" }
+        std.sys.Fs.write_atomic(target, bytes) catch { std.sys.IoError { .. } => return "" }
         return target
     }
     ""
@@ -138,15 +294,15 @@ pub fn init_app() -> App needs { std.sys.Env, std.sys.Fs, bloodshot.Host } {
     let cdir = bloodshot.util.config_dir()
     let ddir = bloodshot.util.data_dir()
     let rdir = bloodshot.util.runtime_dir()
-    std.sys.Fs.make_dir_all(cdir) catch { _ => {} }
-    std.sys.Fs.make_dir_all(rdir) catch { _ => {} }
+    let _ = try { std.sys.Fs.make_dir_all(cdir)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { std.sys.Fs.make_dir_all(rdir)?; true } catch { std.sys.IoError { .. } => false }
     let loaded = bloodshot.config.try_load(cdir)
     let cfg = loaded ?? bloodshot.model.Config {}
     let font = bloodshot.ui_app.ensure_font(ddir)
     let auto = bloodshot.Host.autostart_enabled() == 1u64
     let resolved = bloodshot.util.resolve_save_dir(cfg.save_dir)
     bloodshot.ui_app.App {
-        cfg
+        config: cfg
         config_dir: cdir
         data_dir: ddir
         runtime_dir: rdir
@@ -157,18 +313,94 @@ pub fn init_app() -> App needs { std.sys.Env, std.sys.Fs, bloodshot.Host } {
 }
 
 pub fn persist(app: App) needs { std.sys.Fs } {
-    let _ = bloodshot.config.save(app.config_dir, app.cfg)
+    let _ = bloodshot.config.save(app.config_dir, app.config)
+}
+
+fn load_thumb_into(mut app: App, ix: u64) -> bool needs { std.sys.Fs, bloodshot.Host } {
+    if (ix >= app.recent.len()) {
+        return false
+    }
+    app.recent[ix].thumb_tried = true
+    let path = app.recent[ix].path.clone()
+    let .Some(thumb) = bloodshot.capture.load_thumbnail(path, bloodshot.ui_app.THUMB_MAX_W, bloodshot.ui_app.THUMB_MAX_H) else {
+        return false
+    }
+    let old = app.recent[ix].thumb.raw.to_u64()
+    let id = bloodshot.Host.upload_image(old, thumb.pixels, thumb.w, thumb.h)
+    if (id == 0u64) {
+        return false
+    }
+    app.recent[ix].thumb = ui.ImageId { raw: id.to_u32() }
+    app.recent[ix].thumb_w = thumb.w
+    app.recent[ix].thumb_h = thumb.h
+    true
+}
+
+/// Loads one queued recent-list thumbnail so startup stays responsive on large folders.
+pub fn poll_thumbs(mut app: App) -> bool needs { std.sys.Fs, bloodshot.Host } {
+    let changed = false
+    let done = 0u64
+    let i = 0u64
+    while (i < app.recent.len() && done < 2u64) {
+        if (!app.recent[i].thumb_tried) {
+            if (bloodshot.ui_app.load_thumb_into(mut app, i)) {
+                changed = true
+            }
+            done += 1u64
+        }
+        i += 1u64
+    }
+    changed
+}
+
+pub fn refresh_recent(mut app: App) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, bloodshot.Host } {
+    let dir = bloodshot.util.resolve_save_dir(app.config.save_dir)
+    let fresh = bloodshot.ui_app.scan_recent(dir, bloodshot.ui_app.RECENT_LIMIT)
+    let old = std.mem.take(mut app.recent)
+    if (old.len() > 0u64) {
+        for i in 0..fresh.len() {
+            let found = false
+            for j in 0..old.len() {
+                if (!found && old[j].path == fresh[i].path && old[j].modified == fresh[i].modified) {
+                    fresh[i].thumb = old[j].thumb
+                    fresh[i].thumb_w = old[j].thumb_w
+                    fresh[i].thumb_h = old[j].thumb_h
+                    fresh[i].thumb_tried = old[j].thumb_tried
+                    old[j].thumb = ui.ImageId.none()
+                    found = true
+                }
+            }
+        }
+        for j in 0..old.len() {
+            if (!old[j].thumb.is_none()) {
+                let _ = bloodshot.Host.release_image(old[j].thumb.raw.to_u64())
+            }
+        }
+    }
+    app.recent = move fresh
+    let sync = if (app.recent.len() < bloodshot.ui_app.THUMB_SYNC_COUNT) {
+        app.recent.len()
+    } else {
+        bloodshot.ui_app.THUMB_SYNC_COUNT
+    }
+    for i in 0..sync {
+        if (!app.recent[i].thumb_tried) {
+            let _ = bloodshot.ui_app.load_thumb_into(mut app, i)
+        }
+    }
 }
 
 pub fn configure_host(app: App) needs { bloodshot.Host, std.sys.Env } {
-    let last = app.cfg.last_selection
-    let save_dir = bloodshot.util.resolve_save_dir(app.cfg.save_dir)
+    let last = app.config.last_selection
+    let save_dir = bloodshot.util.resolve_save_dir(app.config.save_dir)
+    let auto_hide = if (app.config.auto_hide_on_capture) { 1u64 } else { 0u64 }
     bloodshot.Host.configure(
-        app.cfg.hotkey,
-        bloodshot.model.CaptureMode.ix(app.cfg.mode),
+        app.config.hotkey,
+        bloodshot.model.CaptureMode.ix(app.config.mode),
         app.runtime_dir,
         save_dir,
         last.x, last.y, last.w, last.h,
+        auto_hide,
     )
 }
 
@@ -208,7 +440,7 @@ pub fn commit_text(mut app: App) {
     app.text_input = ""
 }
 
-fn show_capture(mut app: App, move img: bloodshot.model.RawImage, path: str, format: bloodshot.model.ImageFormat, bytes: u64) needs { bloodshot.Host } {
+fn show_capture(mut app: App, move img: bloodshot.model.RawImage, path: str, format: bloodshot.model.ImageFormat, bytes: u64, open_page: Page) needs { bloodshot.Host, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     app.shot_path = path.clone()
     app.shot_format = format
     app.shot_bytes = bytes
@@ -220,10 +452,47 @@ fn show_capture(mut app: App, move img: bloodshot.model.RawImage, path: str, for
     app.undo_ops.clear()
     app.redo_ops.clear()
     app.draft_active = false
+    app.dragging_text = false
+    app.drag_text_pushed = false
     app.editing_text = false
     app.text_input = ""
     app.dirty = false
-    app.page = Page.Viewer
+    app.zoom = 1.0
+    app.pan_x = 0.0
+    app.pan_y = 0.0
+    app.panning = false
+    app.delete_armed = false
+    app.recent_open = false
+    app.page = open_page
+    bloodshot.ui_app.refresh_recent(mut app)
+}
+
+fn flatten_current(app: App) -> Option<bloodshot.model.RawImage> needs { std.sys.Fs, bloodshot.Host } {
+    let base = bloodshot.model.RawImage { w: app.shot_w, h: app.shot_h, pixels: app.base_px.clone() }
+    if (app.ops.len() > 0u64) {
+        bloodshot.capture.compose_markup(app.runtime_dir, app.font_path, base, app.ops)
+    } else {
+        .Some(base)
+    }
+}
+
+/// Copies the editor's current image (base plus markup) to the clipboard as PNG.
+pub fn copy_current(mut app: App) -> bool needs { std.sys.Fs, std.sys.Clock, bloodshot.Host } {
+    bloodshot.ui_app.commit_text(mut app)
+    if (app.shot_path.is_empty() || app.base_px.len() == 0u64 || app.shot_w == 0u64) {
+        bloodshot.ui_app.set_notice(mut app, 2u64, "No screenshot to copy yet")
+        return false
+    }
+    let .Some(img) = bloodshot.ui_app.flatten_current(app) else {
+        bloodshot.ui_app.set_notice(mut app, 2u64, "Could not render markup")
+        return false
+    }
+    if (bloodshot.capture.copy_to_clipboard(img)) {
+        bloodshot.ui_app.set_notice(mut app, 1u64, "Copied to clipboard")
+        return true
+    }
+    bloodshot.ui_app.set_notice(mut app, 2u64, "Could not copy to clipboard")
+    false
 }
 
 pub fn save_current(mut app: App, as_copy: bool) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, bloodshot.Host } {
@@ -232,20 +501,15 @@ pub fn save_current(mut app: App, as_copy: bool) -> bool needs { std.sys.Fs, std
         bloodshot.ui_app.set_notice(mut app, 2u64, "No screenshot to save yet")
         return false
     }
-    let base = bloodshot.model.RawImage { w: app.shot_w, h: app.shot_h, pixels: app.base_px.clone() }
-    let flat: Option<bloodshot.model.RawImage> = if (app.ops.len() > 0u64) {
-        bloodshot.capture.compose_markup(app.runtime_dir, app.font_path, base, app.ops)
-    } else {
-        .Some(base)
-    }
-    let .Some(img) = flat else {
+    let .Some(img) = bloodshot.ui_app.flatten_current(app) else {
         bloodshot.ui_app.set_notice(mut app, 2u64, "Could not render markup")
         return false
     }
     if (as_copy) {
-        let res = bloodshot.capture.save_new(app.cfg.save_dir, app.cfg.format, app.cfg.quality, img, "edited")
+        let res = bloodshot.capture.save_new(app.config.save_dir, app.config.format, app.config.quality, img, "edited")
         if (res.ok) {
             app.dirty = false
+            bloodshot.ui_app.refresh_recent(mut app)
             let msg = "Saved copy: ${res.path}"
             bloodshot.ui_app.set_notice(mut app, 1u64, msg)
             return true
@@ -253,16 +517,71 @@ pub fn save_current(mut app: App, as_copy: bool) -> bool needs { std.sys.Fs, std
         bloodshot.ui_app.set_notice(mut app, 2u64, res.error)
         return false
     }
-    let res = bloodshot.capture.write_image_to(app.shot_path, img, app.shot_format, app.cfg.quality)
+    let res = bloodshot.capture.write_image_to(app.shot_path, img, app.shot_format, app.config.quality)
     if (res.ok) {
         app.dirty = false
         app.shot_bytes = res.bytes
+        bloodshot.ui_app.refresh_recent(mut app)
         let msg = "Saved ${bloodshot.util.basename(res.path)}"
         bloodshot.ui_app.set_notice(mut app, 1u64, msg)
         return true
     }
     bloodshot.ui_app.set_notice(mut app, 2u64, res.error)
     false
+}
+
+fn clear_current(mut app: App) needs { bloodshot.Host } {
+    let old = app.image_id.raw.to_u64()
+    if (old != 0u64) {
+        let _ = bloodshot.Host.release_image(old)
+    }
+    app.image_id = ui.ImageId.none()
+    app.shot_path = ""
+    app.shot_bytes = 0u64
+    app.shot_w = 0u64
+    app.shot_h = 0u64
+    app.base_px.clear()
+    app.ops.clear()
+    app.undo_ops.clear()
+    app.redo_ops.clear()
+    app.draft_active = false
+    app.dragging_text = false
+    app.drag_text_pushed = false
+    app.editing_text = false
+    app.text_input = ""
+    app.dirty = false
+    app.zoom = 1.0
+    app.pan_x = 0.0
+    app.pan_y = 0.0
+    app.panning = false
+    app.delete_armed = false
+    app.recent_open = true
+}
+
+/// Deletes the screenshot currently open in the viewer or editor.
+pub fn delete_current(mut app: App) -> bool needs { std.sys.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, bloodshot.Host } {
+    app.delete_armed = false
+    if (app.shot_path.is_empty()) {
+        return false
+    }
+    let path = app.shot_path.clone()
+    let name = bloodshot.util.basename(path)
+    let removed = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    if (!removed) {
+        bloodshot.ui_app.refresh_recent(mut app)
+        bloodshot.ui_app.set_notice(mut app, 2u64, "Could not delete ${name}")
+        return false
+    }
+    if (app.config.last_path == path) {
+        app.config.last_path = ""
+        bloodshot.ui_app.persist(app)
+        bloodshot.ui_app.configure_host(app)
+    }
+    bloodshot.ui_app.clear_current(mut app)
+    app.page = Page.Viewer
+    bloodshot.ui_app.refresh_recent(mut app)
+    bloodshot.ui_app.set_notice(mut app, 1u64, "Deleted ${name}")
+    true
 }
 
 /// Persist edits before the window hides to the tray. Returns true when safe to hide.
@@ -278,11 +597,32 @@ pub fn auto_save_on_hide(mut app: App) -> bool needs { std.sys.Fs, std.sys.Env, 
     bloodshot.ui_app.save_current(mut app, false)
 }
 
+/// Returns the 1-based index of the topmost text op containing the point, or 0 when none.
+pub fn text_op_at(app: App, x: f32, y: f32) -> u64 {
+    let i = app.ops.len()
+    while (i > 0u64) {
+        i -= 1u64
+        if (bloodshot.markup.Op.text_hit(app.ops[i], x, y)) {
+            return i + 1u64
+        }
+    }
+    0u64
+}
+
 fn apply_drag(mut app: App, phase: u64, ix: f32, iy: f32, scale: f32) {
     let sc = if (scale > 0.01) { scale } else { 1.0 }
     if (phase == 0u64) {
         bloodshot.ui_app.commit_text(mut app)
         if (app.tool is bloodshot.markup.Tool.Text) {
+            let hit = bloodshot.ui_app.text_op_at(app, ix, iy)
+            if (hit > 0u64) {
+                let op_ix = hit - 1u64
+                app.dragging_text = true
+                app.drag_text_ix = op_ix
+                app.drag_text_dx = ix - app.ops[op_ix].x1
+                app.drag_text_dy = iy - app.ops[op_ix].y1
+                app.drag_text_pushed = false
+            }
             return
         }
         let w0 = app.line_width
@@ -308,7 +648,27 @@ fn apply_drag(mut app: App, phase: u64, ix: f32, iy: f32, scale: f32) {
         }
         app.draft = op
         app.draft_active = true
-    } else if (phase == 1u64) {
+    } else if (phase == 1u64 || phase == 2u64) {
+        if (app.dragging_text) {
+            let op_ix = app.drag_text_ix
+            if (op_ix < app.ops.len() && app.ops[op_ix].kind is bloodshot.markup.Tool.Text) {
+                let nx = bloodshot.util.clamp_f32(ix - app.drag_text_dx, 0.0, app.shot_w.to_f32())
+                let ny = bloodshot.util.clamp_f32(iy - app.drag_text_dy, 0.0, app.shot_h.to_f32())
+                if (nx != app.ops[op_ix].x1 || ny != app.ops[op_ix].y1) {
+                    if (!app.drag_text_pushed) {
+                        bloodshot.ui_app.push_undo(mut app)
+                        app.drag_text_pushed = true
+                    }
+                    app.ops[op_ix].x1 = nx
+                    app.ops[op_ix].y1 = ny
+                }
+            }
+            if (phase == 2u64) {
+                app.dragging_text = false
+                app.drag_text_pushed = false
+            }
+            return
+        }
         if (!app.draft_active) {
             return
         }
@@ -318,25 +678,19 @@ fn apply_drag(mut app: App, phase: u64, ix: f32, iy: f32, scale: f32) {
             app.draft.x2 = ix
             app.draft.y2 = iy
         }
-    } else if (phase == 2u64) {
-        if (!app.draft_active) {
-            return
+        if (phase == 2u64) {
+            if (!bloodshot.markup.Op.is_trivial(app.draft)) {
+                bloodshot.ui_app.push_undo(mut app)
+                let done = app.draft.clone()
+                app.ops.push(done)
+                app.dirty = true
+            }
+            app.draft_active = false
         }
-        if (app.draft.kind is bloodshot.markup.Tool.Pen || app.draft.kind is bloodshot.markup.Tool.Highlighter) {
-            bloodshot.markup.Op.push_point(mut app.draft, ix, iy, 2.5 / sc)
-        } else {
-            app.draft.x2 = ix
-            app.draft.y2 = iy
-        }
-        if (!bloodshot.markup.Op.is_trivial(app.draft)) {
-            bloodshot.ui_app.push_undo(mut app)
-            let done = app.draft.clone()
-            app.ops.push(done)
-            app.dirty = true
-        }
-        app.draft_active = false
     } else {
         app.draft_active = false
+        app.dragging_text = false
+        app.drag_text_pushed = false
     }
 }
 
@@ -414,14 +768,20 @@ pub fn hotkey_from_key(mods: ui.Mods, key: ui.KeyIn) -> Option<str> {
 
 /// Handle one message. Returns commands to focus a field when needed.
 pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, bloodshot.Host } {
+    if (!(msg is .DeleteRequest) && !(msg is .DeleteConfirm)) {
+        app.delete_armed = false
+    }
     match move msg {
         .Nav(ix) => {
             bloodshot.ui_app.commit_text(mut app)
             bloodshot.ui_app.clear_notice(mut app)
-            if (ix == 1u64) {
-                app.page = Page.Settings
-            } else {
+            if (ix == 0u64) {
                 app.page = Page.Viewer
+                bloodshot.ui_app.refresh_recent(mut app)
+            } else if (ix == 1u64) {
+                app.page = Page.Edit
+            } else {
+                app.page = Page.Settings
             }
         }
         .PageSettings => {
@@ -496,7 +856,7 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .Undo => {
             bloodshot.ui_app.commit_text(mut app)
-            let prev: Option<Vec<bloodshot.markup.Op>> = try { Option.Some(app.undo_ops.pop()?) } catch { _ => Option.None }
+            let prev: Option<Vec<bloodshot.markup.Op>> = try { Option.Some(app.undo_ops.pop()?) } catch { std.NotFound { .. } => Option.None }
             if (prev is .Some(old_ops)) {
                 app.redo_ops.push(app.ops.clone())
                 app.ops = move old_ops
@@ -507,7 +867,7 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .Redo => {
             bloodshot.ui_app.commit_text(mut app)
-            let next: Option<Vec<bloodshot.markup.Op>> = try { Option.Some(app.redo_ops.pop()?) } catch { _ => Option.None }
+            let next: Option<Vec<bloodshot.markup.Op>> = try { Option.Some(app.redo_ops.pop()?) } catch { std.NotFound { .. } => Option.None }
             if (next is .Some(new_ops)) {
                 app.undo_ops.push(app.ops.clone())
                 app.ops = move new_ops
@@ -530,8 +890,19 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .SaveCopy => {
             let _ = bloodshot.ui_app.save_current(mut app, true)
         }
+        .CopyClipboard => {
+            let _ = bloodshot.ui_app.copy_current(mut app)
+        }
+        .DeleteRequest => {
+            if (!app.shot_path.is_empty()) {
+                app.delete_armed = true
+            }
+        }
+        .DeleteConfirm => {
+            let _ = bloodshot.ui_app.delete_current(mut app)
+        }
         .OpenFolder => {
-            let dir = bloodshot.util.resolve_save_dir(app.cfg.save_dir)
+            let dir = bloodshot.util.resolve_save_dir(app.config.save_dir)
             bloodshot.Host.open_folder(dir)
         }
         .HideWindow => {
@@ -544,30 +915,30 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             app.quit_requested = true
         }
         .SaveDirInput(s) => {
-            app.cfg.save_dir = s.trim().clone()
-            app.resolved_save = bloodshot.util.resolve_save_dir(app.cfg.save_dir)
+            app.config.save_dir = s.trim().clone()
+            app.resolved_save = bloodshot.util.resolve_save_dir(app.config.save_dir)
             bloodshot.ui_app.persist(app)
             bloodshot.ui_app.configure_host(app)
         }
         .SaveDirReset => {
-            app.cfg.save_dir = ""
+            app.config.save_dir = ""
             app.resolved_save = bloodshot.util.resolve_save_dir("")
             bloodshot.ui_app.persist(app)
             bloodshot.ui_app.configure_host(app)
             bloodshot.ui_app.set_notice(mut app, 1u64, "Saving to the default folder again")
         }
         .ModePick(ix) => {
-            app.cfg.mode = bloodshot.model.CaptureMode.from_ix(ix)
+            app.config.mode = bloodshot.model.CaptureMode.from_ix(ix)
             bloodshot.ui_app.persist(app)
             bloodshot.ui_app.configure_host(app)
         }
         .FormatPick(ix) => {
-            app.cfg.format = bloodshot.model.ImageFormat.from_ix(ix)
+            app.config.format = bloodshot.model.ImageFormat.from_ix(ix)
             bloodshot.ui_app.persist(app)
             bloodshot.ui_app.configure_host(app)
         }
         .Quality(v) => {
-            app.cfg.quality = bloodshot.util.clamp_quality(std.f32.round(v).to_u64())
+            app.config.quality = bloodshot.util.clamp_quality(std.f32.round(v).to_u64())
             bloodshot.ui_app.persist(app)
         }
         .HotkeyStart => {
@@ -578,20 +949,39 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .HotkeyCaptured(s) => {
             app.recording_hotkey = false
-            app.cfg.hotkey = s
+            app.config.hotkey = s
             bloodshot.ui_app.persist(app)
             bloodshot.ui_app.configure_host(app)
-            let note = "Global hotkey set to ${app.cfg.hotkey}"
+            let note = "Global hotkey set to ${app.config.hotkey}"
             bloodshot.ui_app.set_notice(mut app, 1u64, note)
         }
         .HotkeyCancel => {
             app.recording_hotkey = false
         }
         .ForgetSelection => {
-            app.cfg.last_selection = bloodshot.model.LastSelection {}
+            app.config.last_selection = bloodshot.model.LastSelection {}
             bloodshot.ui_app.persist(app)
             bloodshot.ui_app.configure_host(app)
             bloodshot.ui_app.set_notice(mut app, 1u64, "Remembered selection cleared")
+        }
+        .ClipboardToggle(on) => {
+            app.config.copy_clipboard = on
+            bloodshot.ui_app.persist(app)
+            if (on) {
+                bloodshot.ui_app.set_notice(mut app, 1u64, "Screenshots will be copied to the clipboard")
+            } else {
+                bloodshot.ui_app.set_notice(mut app, 0u64, "Clipboard copy disabled")
+            }
+        }
+        .AutoHideToggle(on) => {
+            app.config.auto_hide_on_capture = on
+            bloodshot.ui_app.persist(app)
+            bloodshot.ui_app.configure_host(app)
+            if (on) {
+                bloodshot.ui_app.set_notice(mut app, 1u64, "BloodShot will hide while taking a screenshot")
+            } else {
+                bloodshot.ui_app.set_notice(mut app, 0u64, "BloodShot stays visible while taking a screenshot")
+            }
         }
         .AutostartToggle(on) => {
             let want = if on { 1u64 } else { 0u64 }
@@ -609,50 +999,136 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .ClearNotice => {
             bloodshot.ui_app.clear_notice(mut app)
         }
+        .ZoomIn => {
+            app.zoom = bloodshot.ui_app.clamp_zoom(app.zoom * bloodshot.ui_app.ZOOM_STEP)
+        }
+        .ZoomOut => {
+            app.zoom = bloodshot.ui_app.clamp_zoom(app.zoom / bloodshot.ui_app.ZOOM_STEP)
+        }
+        .ZoomReset => {
+            app.zoom = 1.0
+            app.pan_x = 0.0
+            app.pan_y = 0.0
+        }
+        .ZoomWheel(ratio) => {
+            if (ratio > 0.0) {
+                app.zoom = bloodshot.ui_app.clamp_zoom(app.zoom * ratio)
+            }
+        }
+        .PanBy(dx, dy) => {
+            if (app.zoom > 1.0001) {
+                app.pan_x += dx
+                app.pan_y += dy
+            }
+        }
+        .PanStart(x, y) => {
+            app.panning = true
+            app.pan_press_x = x
+            app.pan_press_y = y
+            app.pan_start_x = app.pan_x
+            app.pan_start_y = app.pan_y
+        }
+        .PanMove(x, y) => {
+            if (app.panning) {
+                app.pan_x = app.pan_start_x + (x - app.pan_press_x)
+                app.pan_y = app.pan_start_y + (y - app.pan_press_y)
+            }
+        }
+        .PanEnd => {
+            app.panning = false
+        }
+        .RecentPick(path) => {
+            let target = if (app.page is Page.Edit) { Page.Edit } else { Page.Viewer }
+            bloodshot.ui_app.open_path(mut app, path, target)
+        }
+        .ViewerStep(delta) => {
+            if (app.page is Page.Viewer) {
+                let .Some(ix) = bloodshot.ui_app.step_target(app.shot_path, app.recent, delta) else {
+                    return move cmds
+                }
+                let path = app.recent[ix].path.clone()
+                bloodshot.ui_app.open_path(mut app, path, Page.Viewer)
+            }
+        }
+        .RecentRefresh => {
+            bloodshot.ui_app.refresh_recent(mut app)
+        }
+        .ToggleEditSide => {
+            app.edit_open = !app.edit_open
+        }
+        .ToggleRecent => {
+            app.recent_open = !app.recent_open
+        }
     }
     move cmds
 }
 
-fn open_last(mut app: App) needs { std.sys.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, bloodshot.Host } {
+pub fn open_path(mut app: App, path: str, open_page: Page) needs { std.sys.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, bloodshot.Host } {
     bloodshot.ui_app.commit_text(mut app)
+    app.delete_armed = false
     if (app.dirty && !app.shot_path.is_empty()) {
         let _ = bloodshot.ui_app.save_current(mut app, false)
     }
-    if (app.cfg.last_path.is_empty()) {
-        app.page = Page.Viewer
-        bloodshot.ui_app.set_notice(mut app, 0u64, "No screenshot yet — press your hotkey to take one")
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if (!exists) {
+        bloodshot.ui_app.refresh_recent(mut app)
+        bloodshot.ui_app.set_notice(mut app, 0u64, "Screenshot file is no longer there")
         bloodshot.Host.show(1u64)
         return
     }
-    let path = app.cfg.last_path.clone()
-    let exists = std.sys.Fs.exists(path) catch { _ => false }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return }
+    let len = bytes.len()
+    let .Some(img) = bloodshot.capture.load_file(path) else {
+        bloodshot.ui_app.set_notice(mut app, 2u64, "Could not open the screenshot")
+        bloodshot.Host.show(1u64)
+        return
+    }
+    let fmt = bloodshot.ui_app.format_from_path(path)
+    let stored = path.clone()
+    bloodshot.ui_app.show_capture(mut app, move img, stored, fmt, len, open_page)
+    bloodshot.Host.show(1u64)
+}
+
+fn open_last(mut app: App) needs { std.sys.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, bloodshot.Host } {
+    if (app.config.last_path.is_empty()) {
+        bloodshot.ui_app.commit_text(mut app)
+        app.page = Page.Viewer
+        bloodshot.ui_app.refresh_recent(mut app)
+        if (app.recent.len() > 0u64) {
+            let p = app.recent[0u64].path.clone()
+            bloodshot.ui_app.open_path(mut app, p, Page.Viewer)
+            return
+        }
+        bloodshot.ui_app.set_notice(mut app, 0u64, "No screenshot yet - press your hotkey to take one")
+        bloodshot.Host.show(1u64)
+        return
+    }
+    let path = app.config.last_path.clone()
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
     if (!exists) {
-        app.cfg.last_path = ""
+        app.config.last_path = ""
         bloodshot.ui_app.persist(app)
+        bloodshot.ui_app.refresh_recent(mut app)
         app.page = Page.Viewer
         bloodshot.ui_app.set_notice(mut app, 0u64, "The last screenshot file is no longer there")
         bloodshot.Host.show(1u64)
         return
     }
-    let bytes = std.sys.Fs.read(path) catch { _ => return }
-    let len = bytes.len()
-    let .Some(img) = bloodshot.capture.load_file(path) else {
-        bloodshot.ui_app.set_notice(mut app, 2u64, "Could not open the last screenshot")
-        bloodshot.Host.show(1u64)
-        return
-    }
-    let fmt = bloodshot.ui_app.format_from_path(path)
-    bloodshot.ui_app.show_capture(mut app, move img, path, fmt, len)
-    bloodshot.Host.show(1u64)
+    bloodshot.ui_app.open_path(mut app, path, Page.Viewer)
 }
 
 /// Poll host events (capture ready, tray menu actions). Called every UI loop iteration.
 pub fn poll_host(mut app: App) -> bool needs { std.sys.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, bloodshot.Host } {
-    let ev = bloodshot.Host.poll_event()
-    if (ev == 0u64) {
-        return false
+    let notice_changed = false
+    if (!app.notice.is_empty() && std.sys.Clock.now() >= app.notice_until) {
+        bloodshot.ui_app.clear_notice(mut app)
+        notice_changed = true
     }
-    if (ev == 1u64 || ev == 2u64 || ev == 3u64) {
+    let ev = bloodshot.Host.poll_event()
+    if (ev == bloodshot.EV_NONE) {
+        return notice_changed
+    }
+    if (ev == bloodshot.EV_CAPTURE_REGION || ev == bloodshot.EV_CAPTURE_FULL || ev == bloodshot.EV_CAPTURE_REPEAT) {
         let rx = bloodshot.Host.event_x()
         let ry = bloodshot.Host.event_y()
         let rw = bloodshot.Host.event_w()
@@ -665,24 +1141,30 @@ pub fn poll_host(mut app: App) -> bool needs { std.sys.Host, std.sys.Fs, std.sys
             bloodshot.Host.show(1u64)
             return true
         }
-        if (ev == 1u64) {
-            app.cfg.last_selection = bloodshot.model.LastSelection { x: rx, y: ry, w: rw, h: rh }
+        if (ev == bloodshot.EV_CAPTURE_REGION) {
+            app.config.last_selection = bloodshot.model.LastSelection { x: rx, y: ry, w: rw, h: rh }
             bloodshot.ui_app.persist(app)
             bloodshot.ui_app.configure_host(app)
         }
-        let res = bloodshot.capture.save_new(app.cfg.save_dir, app.cfg.format, app.cfg.quality, img, "")
+        let copied = if (app.config.copy_clipboard) {
+            bloodshot.capture.copy_to_clipboard(img)
+        } else {
+            false
+        }
+        let res = bloodshot.capture.save_new(app.config.save_dir, app.config.format, app.config.quality, img, "")
         if (res.ok) {
-            app.cfg.last_path = res.path.clone()
+            app.config.last_path = res.path.clone()
             bloodshot.ui_app.persist(app)
             bloodshot.ui_app.configure_host(app)
-            let fmt = app.cfg.format
+            let fmt = app.config.format
             let iw = img.w
             let ih = img.h
-            bloodshot.ui_app.show_capture(mut app, move img, res.path, fmt, res.bytes)
-            let msg = "Saved ${bloodshot.util.basename(res.path)}  ·  ${iw} × ${ih}  ·  ${bloodshot.util.format_bytes(res.bytes)}"
+            bloodshot.ui_app.show_capture(mut app, move img, res.path, fmt, res.bytes, Page.Edit)
+            let copied_note = if (copied) { "  ·  copied to clipboard" } else { "" }
+            let msg = "Saved ${bloodshot.util.basename(res.path)}  ·  ${iw} × ${ih}  ·  ${bloodshot.util.format_bytes(res.bytes)}${copied_note}"
             bloodshot.ui_app.set_notice(mut app, 1u64, msg)
         } else {
-            bloodshot.ui_app.show_capture(mut app, move img, "", app.cfg.format, 0u64)
+            bloodshot.ui_app.show_capture(mut app, move img, "", app.config.format, 0u64, Page.Viewer)
             bloodshot.ui_app.set_notice(mut app, 2u64, res.error)
         }
         bloodshot.Host.show(1u64)
@@ -699,17 +1181,17 @@ pub fn poll_host(mut app: App) -> bool needs { std.sys.Host, std.sys.Fs, std.sys
         return true
     }
     if (ev == bloodshot.EV_SHOW_VIEWER) {
-        if (app.shot_path.is_empty() && !app.cfg.last_path.is_empty()) {
+        if (app.shot_path.is_empty() && !app.config.last_path.is_empty()) {
             bloodshot.ui_app.open_last(mut app)
         } else {
-            app.page = Page.Viewer
+            app.page = Page.Edit
             bloodshot.Host.show(1u64)
         }
         return true
     }
     if (ev == bloodshot.EV_CAPTURE_FAILED) {
         bloodshot.Host.event_done()
-        bloodshot.ui_app.set_notice(mut app, 2u64, "Screen capture failed — check DISPLAY and X11 access")
+        bloodshot.ui_app.set_notice(mut app, 2u64, "Screen capture failed - check DISPLAY and X11 access")
         app.page = Page.Viewer
         bloodshot.Host.show(1u64)
         return true

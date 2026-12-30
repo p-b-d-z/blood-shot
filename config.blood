@@ -13,6 +13,8 @@ pub fn sanitize(cfg0: bloodshot.model.Config) -> bloodshot.model.Config {
         save_dir: cfg0.save_dir.trim().clone()
         format: cfg0.format
         quality: bloodshot.util.clamp_quality(cfg0.quality)
+        copy_clipboard: cfg0.copy_clipboard
+        auto_hide_on_capture: cfg0.auto_hide_on_capture
         last_selection: cfg0.last_selection
         last_path: cfg0.last_path.trim().clone()
     }
@@ -22,25 +24,24 @@ pub fn sanitize(cfg0: bloodshot.model.Config) -> bloodshot.model.Config {
     cfg
 }
 
-pub fn default_config() -> bloodshot.model.Config {
-    bloodshot.model.Config {}
-}
-
 pub fn try_load(dir: str) -> Option<bloodshot.model.Config> needs { std.sys.Fs } {
     let p = bloodshot.config.path(dir)
-    let present = std.sys.Fs.exists(p) catch { _ => return .None }
+    let present = std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => return .None }
     if (!present) {
         return .None
     }
-    let text = std.sys.Fs.read_text(p) catch { _ => return .None }
-    let cfg = std.json.decode<bloodshot.model.Config>(text) catch { _ => return .None }
+    let text = std.sys.Fs.read_text(p) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let cfg = std.json.decode<bloodshot.model.Config>(text) catch { std.json.Bad { .. } => return .None }
     .Some(bloodshot.config.sanitize(cfg))
 }
 
-pub fn save(dir: str, cfg: bloodshot.model.Config) -> bool needs { std.sys.Fs } {
-    std.sys.Fs.make_dir_all(dir) catch { _ => return false }
-    let clean = bloodshot.config.sanitize(cfg)
+pub fn save(dir: str, config: bloodshot.model.Config) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return false }
+    let clean = bloodshot.config.sanitize(config)
     let text = std.json.encode(clean)
-    std.sys.Fs.write_atomic(bloodshot.config.path(dir), text) catch { _ => return false }
+    std.sys.Fs.write_atomic(bloodshot.config.path(dir), text) catch { std.sys.IoError { .. } => return false }
     true
 }

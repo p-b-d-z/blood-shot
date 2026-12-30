@@ -42,7 +42,11 @@ test "formats encode valid headers and decode back to the same size" {
     let png = bloodshot.capture.encode_image(img, .Png, 90u64)
     if (png is .Some(pb)) {
         assert pb[0u64] == 0x89u8 && pb[1u64] == 'P' && pb[2u64] == 'N' && pb[3u64] == 'G'
-        let dec = image.decode(pb, image.Caps.default()) catch { _ => image.Image { w: 0u32, h: 0u32, pixels: [] } }
+        let dec = image.decode(pb, image.Caps.default()) catch {
+            image.Error.Malformed => image.Image { w: 0u32, h: 0u32, pixels: [] }
+            image.Error.Unsupported => image.Image { w: 0u32, h: 0u32, pixels: [] }
+            image.Error.PixelLimit { .. } => image.Image { w: 0u32, h: 0u32, pixels: [] }
+        }
         assert dec.w == 8u32 && dec.h == 8u32
     } else {
         assert false
@@ -84,5 +88,40 @@ test "path helpers join runtime artifacts" {
     assert bloodshot.capture.base_raw_path("/run") == "/run/base.raw"
     assert bloodshot.capture.out_raw_path("/run") == "/run/markup_out.raw"
     assert bloodshot.capture.script_path("/run") == "/run/markup.txt"
-    assert bloodshot.capture.replace_basename("/a/b/shot.png", "edited") == "/a/b/shot.png_edited"
+}
+
+test "thumbnail dimensions fit without upscaling and preserve aspect" {
+    let (land_w, land_h) = bloodshot.capture.thumb_dims(1920u64, 1080u64, 112u64, 76u64)
+    assert land_w == 112u64 && land_h == 63u64
+    let (port_w, port_h) = bloodshot.capture.thumb_dims(1000u64, 2000u64, 112u64, 76u64)
+    assert port_w == 38u64 && port_h == 76u64
+    let (same_w, same_h) = bloodshot.capture.thumb_dims(32u64, 16u64, 112u64, 76u64)
+    assert same_w == 32u64 && same_h == 16u64
+    let (zero_w, zero_h) = bloodshot.capture.thumb_dims(0u64, 50u64, 112u64, 76u64)
+    assert zero_w == 0u64 && zero_h == 0u64
+}
+
+test "load_thumbnail decodes and downscales image files" {
+    provide { std.sys.MemFs } {
+        let px: Vec<u8> = []
+        for y in 0..16u64 {
+            for x in 0..16u64 {
+                px.push((x * 15u64).to_u8())
+                px.push((y * 15u64).to_u8())
+                px.push(90u8)
+                px.push(255u8)
+            }
+        }
+        let src = bloodshot.model.RawImage { w: 16u64, h: 16u64, pixels: px }
+        let res = bloodshot.capture.write_image_to("/thumb-src.png", src, .Png, 90u64)
+        assert res.ok
+        let thumb = bloodshot.capture.load_thumbnail("/thumb-src.png", 8u64, 8u64)
+        let .Some(t) = thumb else {
+            assert false
+            return
+        }
+        assert t.w == 8u64 && t.h == 8u64
+        assert t.pixels.len() == 8u64 * 8u64 * 4u64
+        assert bloodshot.capture.load_thumbnail("/missing.png", 8u64, 8u64) is .None
+    }
 }

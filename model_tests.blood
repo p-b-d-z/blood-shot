@@ -24,6 +24,8 @@ test "config sanitizes bounds and persists through JSON" {
     let clean = bloodshot.config.sanitize(raw)
     assert clean.hotkey == "Ctrl+Alt+S"
     assert clean.quality == 100u64
+    assert clean.copy_clipboard
+    assert !clean.auto_hide_on_capture
     assert bloodshot.model.LastSelection.valid(clean.last_selection)
     let json = std.json.encode(clean)
     let back = std.json.decode<bloodshot.model.Config>(json) ?? bloodshot.model.Config {}
@@ -44,11 +46,13 @@ test "config save and load round-trip in memory" {
             save_dir: "/tmp/shots"
             format: .Jpeg
             quality: 73u64
+            copy_clipboard: false
+            auto_hide_on_capture: true
             last_selection: bloodshot.model.LastSelection { x: 1, y: 2, w: 30, h: 40 }
             last_path: "/tmp/shots/a.jpg"
         }
         assert bloodshot.config.save("/cfg", cfg)
-        assert std.sys.Fs.exists(bloodshot.config.path("/cfg")) catch { _ => false }
+        assert std.sys.Fs.exists(bloodshot.config.path("/cfg")) catch { std.sys.IoError { .. } => false }
         let loaded = bloodshot.config.try_load("/cfg")
         let .Some(back) = loaded else {
             assert false
@@ -59,6 +63,8 @@ test "config save and load round-trip in memory" {
         assert back.save_dir == "/tmp/shots"
         assert back.format is .Jpeg
         assert back.quality == 73u64
+        assert !back.copy_clipboard
+        assert back.auto_hide_on_capture
         assert back.last_selection.w == 30
         assert back.last_path == "/tmp/shots/a.jpg"
         assert bloodshot.config.try_load("/missing") is .None
@@ -91,6 +97,46 @@ test "util formatting and path helpers" {
         assert bloodshot.util.data_dir() == "/tmp/bs-home/data"
         assert bloodshot.util.runtime_dir() == "/tmp/bs-home/data/run"
     }
+}
+
+test "zoom clamps bounds and formats percentages" {
+    assert bloodshot.ui_app.clamp_zoom(0.01) == bloodshot.ui_app.ZOOM_MIN
+    assert bloodshot.ui_app.clamp_zoom(99.0) == bloodshot.ui_app.ZOOM_MAX
+    assert bloodshot.ui_app.clamp_zoom(1.5) == 1.5
+    assert bloodshot.ui_app.zoom_label(1.0) == "100%"
+    assert bloodshot.ui_app.zoom_label(0.755) == "76%"
+    assert bloodshot.ui_app.zoom_label(0.5) == "50%"
+}
+
+test "viewer step navigation clamps at recent-list ends and maps wheel directions" {
+    let shots: Vec<bloodshot.ui_app.RecentShot> = []
+    shots.push(bloodshot.ui_app.RecentShot { path: "/shots/new.png" })
+    shots.push(bloodshot.ui_app.RecentShot { path: "/shots/mid.png" })
+    shots.push(bloodshot.ui_app.RecentShot { path: "/shots/old.png" })
+    assert bloodshot.ui_app.step_target("/shots/new.png", shots, 1i64) is .Some(1u64)
+    assert bloodshot.ui_app.step_target("/shots/mid.png", shots, 1i64) is .Some(2u64)
+    assert bloodshot.ui_app.step_target("/shots/old.png", shots, 1i64) is .None
+    assert bloodshot.ui_app.step_target("/shots/old.png", shots, -1i64) is .Some(1u64)
+    assert bloodshot.ui_app.step_target("/shots/new.png", shots, -1i64) is .None
+    assert bloodshot.ui_app.step_target("/shots/mid.png", shots, 0i64) is .None
+    assert bloodshot.ui_app.step_target("/elsewhere/x.png", shots, 1i64) is .Some(0u64)
+    assert bloodshot.ui_app.step_target("/elsewhere/x.png", shots, -1i64) is .Some(2u64)
+    let empty: Vec<bloodshot.ui_app.RecentShot> = []
+    assert bloodshot.ui_app.step_target("/shots/new.png", empty, 1i64) is .None
+    assert bloodshot.ui_app.wheel_step(0.0, 24.0) == 1i64
+    assert bloodshot.ui_app.wheel_step(24.0, 0.0) == 1i64
+    assert bloodshot.ui_app.wheel_step(0.0, -24.0) == -1i64
+    assert bloodshot.ui_app.wheel_step(-24.0, 0.0) == -1i64
+    assert bloodshot.ui_app.wheel_step(0.0, 0.0) == 0i64
+}
+
+test "image extension filter accepts screenshot formats" {
+    assert bloodshot.ui_app.is_image_name("shot.png")
+    assert bloodshot.ui_app.is_image_name("shot.JPG")
+    assert bloodshot.ui_app.is_image_name("shot.jpeg")
+    assert bloodshot.ui_app.is_image_name("shot.webp")
+    assert !bloodshot.ui_app.is_image_name("notes.txt")
+    assert !bloodshot.ui_app.is_image_name("shot.png.bak")
 }
 
 test "hotkey formatting from modifiers and keys" {

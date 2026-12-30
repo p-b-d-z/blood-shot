@@ -14,27 +14,13 @@ test "tool indices round-trip and labels stay stable" {
     assert bloodshot.markup.Tool.script_kind(.Arrow) == 2u64
 }
 
-test "palette is eight distinct colors and hex round-trips" {
+test "palette is eight distinct colors" {
     let p = bloodshot.markup.palette()
     assert p.len() == 8u64
     assert bloodshot.markup.palette_color(0u64).r == 229u8
     assert bloodshot.markup.palette_color(99u64) == p[0u64]
-    let c = bloodshot.markup.Rgba.srgb(18u8, 52u8, 86u8)
-    assert c.hex() == "#123456"
-    let parsed = bloodshot.markup.parse_hex("#123456")
-    if (parsed is .Some(v)) {
-        assert v.r == 18u8 && v.g == 52u8 && v.b == 86u8 && v.a == 255u8
-    } else {
-        assert false
-    }
-    assert bloodshot.markup.parse_hex("nope") is .None
-    assert bloodshot.markup.parse_hex("#12345") is .None
-    let with_a = bloodshot.markup.parse_hex("12345680")
-    if (with_a is .Some(va)) {
-        assert va.a == 128u8
-    } else {
-        assert false
-    }
+    assert p[0u64] != p[1u64]
+    assert p[7u64] == bloodshot.markup.Rgba.srgb(57u8, 208u8, 216u8)
 }
 
 test "encode script emits stroke lines and hex text" {
@@ -94,4 +80,22 @@ test "push_point samples and trivial-op checks" {
     assert !bloodshot.markup.Op.is_trivial(big)
     let empty_text = bloodshot.markup.Op { kind: .Text, text: "   " }
     assert bloodshot.markup.Op.is_trivial(empty_text)
+}
+
+test "text hit-testing matches the rendered box" {
+    let op = bloodshot.markup.Op {
+        kind: .Text
+        x1: 100.0
+        y1: 50.0
+        size: 40.0
+        text: "Hello\nWorld!"
+    }
+    assert bloodshot.markup.Op.text_hit(op, 110.0, 60.0)
+    assert bloodshot.markup.Op.text_hit(op, 100.0, 50.0)
+    assert !bloodshot.markup.Op.text_hit(op, 10.0, 10.0)
+    assert !bloodshot.markup.Op.text_hit(op, 300.0, 60.0)
+    assert !bloodshot.markup.Op.text_hit(op, 110.0, 200.0)
+    let line = bloodshot.markup.Op { kind: .Line, x1: 100.0, y1: 50.0, x2: 200.0, y2: 50.0 }
+    assert !bloodshot.markup.Op.text_hit(line, 110.0, 50.0)
+    assert !bloodshot.markup.Op.text_hit(bloodshot.markup.Op { kind: .Text, x1: 100.0, y1: 50.0 }, 110.0, 60.0)
 }

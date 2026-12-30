@@ -35,6 +35,8 @@ pub struct Config {
     pub save_dir: str = ""
     pub format: ImageFormat = ImageFormat.Png
     pub quality: u64 = 90
+    pub copy_clipboard: bool = true
+    pub auto_hide_on_capture: bool = false
     pub last_selection: LastSelection = LastSelection {}
     pub last_path: str = ""
 }

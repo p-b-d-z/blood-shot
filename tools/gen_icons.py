@@ -30,7 +30,7 @@ def main() -> None:
         out_dir = HICOLOR / f"{size}x{size}" / "apps"
         out_dir.mkdir(parents=True, exist_ok=True)
         subprocess.run(
-            ["convert", "-background", "none", str(SVG), "-resize", f"{size}x{size}", str(out_dir / "bloodshot.png")],
+            ["convert", "-background", "none", str(SVG), "-resize", f"{size}x{size}", "-depth", "8", f"PNG32:{out_dir / 'bloodshot.png'}"],
             check=True,
         )
     scalable = HICOLOR / "scalable" / "apps"

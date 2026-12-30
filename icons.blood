@@ -2,29 +2,24 @@
 namespace bloodshot.icons
 
 pub const INK: str = "#E7E9F0"
-pub const MUTED: str = "#9AA1B5"
 pub const RED: str = "#E5484D"
-pub const DARK: str = "#1B1D24"
-pub const PINK: str = "#FFD9DC"
 
+/// Wraps a Blood Icons art row in a standalone SVG document: the dry outline in `ink`.
+/// Blood Icons artwork is filled pen contours, not centerline strokes; the vessel layer is
+/// hidden for the dry variant. Matches the rendering used by Blood Donor.
 pub fn svg_doc(row: str, ink: str) -> str {
-    let body = blood_icons.line(row)
-    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"$ink\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\">$body</svg>"
+    let body = blood_icons.line(row).replace("class=\"bi-blood\"", "fill=\"none\" stroke=\"none\"")
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"$ink\" stroke=\"$ink\" stroke-width=\"0.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\">$body</svg>"
 }
 
 pub fn rasterize(row: str, ink: str, px: u64) -> Vec<u8> {
     let doc = bloodshot.icons.svg_doc(row, ink)
-    let surf = svg.render(doc, px, px) catch { _ => return [] }
-    surf.pixels
-}
-
-pub fn png(row: str, ink: str, px: u64) -> Vec<u8> {
-    let pixels = bloodshot.icons.rasterize(row, ink, px)
-    if (pixels.len() != px * px * 4u64) {
-        return []
+    let surf = svg.render(doc, px, px) catch {
+        svg.Error.CanvasTooLarge { .. } => return []
+        svg.Error.InvalidDimension => return []
+        svg.Error.LimitExceeded => return []
     }
-    let img = image.Image { w: px.to_u32(), h: px.to_u32(), pixels }
-    image.png_encode(img) ?? []
+    surf.pixels
 }
 
 /// Every icon the UI uses, uploaded once when the window opens.
@@ -32,6 +27,10 @@ pub struct IconSet {
     pub brand: ui.ImageId = ui.ImageId.none()
     pub nav_viewer: ui.ImageId = ui.ImageId.none()
     pub nav_viewer_on: ui.ImageId = ui.ImageId.none()
+    pub nav_edit: ui.ImageId = ui.ImageId.none()
+    pub nav_edit_on: ui.ImageId = ui.ImageId.none()
+    pub zoom_in: ui.ImageId = ui.ImageId.none()
+    pub zoom_out: ui.ImageId = ui.ImageId.none()
     pub nav_settings: ui.ImageId = ui.ImageId.none()
     pub nav_settings_on: ui.ImageId = ui.ImageId.none()
     pub camera: ui.ImageId = ui.ImageId.none()
@@ -47,14 +46,15 @@ pub struct IconSet {
     pub trash: ui.ImageId = ui.ImageId.none()
     pub check: ui.ImageId = ui.ImageId.none()
     pub x: ui.ImageId = ui.ImageId.none()
+    pub eye_off: ui.ImageId = ui.ImageId.none()
     pub alert: ui.ImageId = ui.ImageId.none()
     pub info: ui.ImageId = ui.ImageId.none()
     pub keyboard: ui.ImageId = ui.ImageId.none()
     pub clock: ui.ImageId = ui.ImageId.none()
     pub palette: ui.ImageId = ui.ImageId.none()
-    pub sliders: ui.ImageId = ui.ImageId.none()
     pub mouse: ui.ImageId = ui.ImageId.none()
     pub crop: ui.ImageId = ui.ImageId.none()
+    pub file: ui.ImageId = ui.ImageId.none()
     pub image: ui.ImageId = ui.ImageId.none()
     pub tool_pen: ui.ImageId = ui.ImageId.none()
     pub tool_line: ui.ImageId = ui.ImageId.none()
@@ -67,6 +67,8 @@ pub struct IconSet {
     pub power: ui.ImageId = ui.ImageId.none()
     pub key: ui.ImageId = ui.ImageId.none()
     pub pin: ui.ImageId = ui.ImageId.none()
+    pub chevron_left: ui.ImageId = ui.ImageId.none()
+    pub chevron_right: ui.ImageId = ui.ImageId.none()
 }
 
 pub fn upload_icons(mut sh: ui.Window) -> bloodshot.icons.IconSet needs { ui.WindowHost } {
@@ -74,6 +76,10 @@ pub fn upload_icons(mut sh: ui.Window) -> bloodshot.icons.IconSet needs { ui.Win
         brand: bloodshot.icons.up(mut sh, blood_icons.art.SCAN_EYE, bloodshot.icons.RED)
         nav_viewer: bloodshot.icons.up(mut sh, blood_icons.art.IMAGE, bloodshot.icons.INK)
         nav_viewer_on: bloodshot.icons.up(mut sh, blood_icons.art.IMAGE, bloodshot.icons.RED)
+        nav_edit: bloodshot.icons.up(mut sh, blood_icons.art.PENCIL, bloodshot.icons.INK)
+        nav_edit_on: bloodshot.icons.up(mut sh, blood_icons.art.PENCIL, bloodshot.icons.RED)
+        zoom_in: bloodshot.icons.up(mut sh, blood_icons.art.ZOOM_IN, bloodshot.icons.INK)
+        zoom_out: bloodshot.icons.up(mut sh, blood_icons.art.ZOOM_OUT, bloodshot.icons.INK)
         nav_settings: bloodshot.icons.up(mut sh, blood_icons.art.SETTINGS, bloodshot.icons.INK)
         nav_settings_on: bloodshot.icons.up(mut sh, blood_icons.art.SETTINGS, bloodshot.icons.RED)
         camera: bloodshot.icons.up(mut sh, blood_icons.art.CAMERA, bloodshot.icons.RED)
@@ -89,14 +95,15 @@ pub fn upload_icons(mut sh: ui.Window) -> bloodshot.icons.IconSet needs { ui.Win
         trash: bloodshot.icons.up(mut sh, blood_icons.art.TRASH_2, bloodshot.icons.INK)
         check: bloodshot.icons.up(mut sh, blood_icons.art.CHECK, bloodshot.icons.INK)
         x: bloodshot.icons.up(mut sh, blood_icons.art.X, bloodshot.icons.INK)
+        eye_off: bloodshot.icons.up(mut sh, blood_icons.art.EYE_OFF, bloodshot.icons.INK)
         alert: bloodshot.icons.up(mut sh, blood_icons.art.TRIANGLE_ALERT, bloodshot.icons.RED)
         info: bloodshot.icons.up(mut sh, blood_icons.art.INFO, bloodshot.icons.INK)
         keyboard: bloodshot.icons.up(mut sh, blood_icons.art.KEYBOARD, bloodshot.icons.INK)
         clock: bloodshot.icons.up(mut sh, blood_icons.art.CLOCK, bloodshot.icons.INK)
         palette: bloodshot.icons.up(mut sh, blood_icons.art.PALETTE, bloodshot.icons.INK)
-        sliders: bloodshot.icons.up(mut sh, blood_icons.art.SLIDERS_HORIZONTAL, bloodshot.icons.INK)
         mouse: bloodshot.icons.up(mut sh, blood_icons.art.MOUSE_POINTER, bloodshot.icons.INK)
         crop: bloodshot.icons.up(mut sh, blood_icons.art.CROP, bloodshot.icons.INK)
+        file: bloodshot.icons.up(mut sh, blood_icons.art.FILE, bloodshot.icons.INK)
         image: bloodshot.icons.up(mut sh, blood_icons.art.IMAGE, bloodshot.icons.INK)
         tool_pen: bloodshot.icons.up(mut sh, blood_icons.art.PEN_TOOL, bloodshot.icons.INK)
         tool_line: bloodshot.icons.up(mut sh, blood_icons.art.MINUS, bloodshot.icons.INK)
@@ -109,6 +116,8 @@ pub fn upload_icons(mut sh: ui.Window) -> bloodshot.icons.IconSet needs { ui.Win
         power: bloodshot.icons.up(mut sh, blood_icons.art.POWER, bloodshot.icons.RED)
         key: bloodshot.icons.up(mut sh, blood_icons.art.KEY_ROUND, bloodshot.icons.RED)
         pin: bloodshot.icons.up(mut sh, blood_icons.art.MAP_PIN, bloodshot.icons.INK)
+        chevron_left: bloodshot.icons.up(mut sh, blood_icons.art.CHEVRON_LEFT, bloodshot.icons.INK)
+        chevron_right: bloodshot.icons.up(mut sh, blood_icons.art.CHEVRON_RIGHT, bloodshot.icons.INK)
     }
 }
 

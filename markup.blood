@@ -17,27 +17,6 @@ pub fn Rgba.with_alpha(c: bloodshot.markup.Rgba, a: u8) -> bloodshot.markup.Rgba
     bloodshot.markup.Rgba { r: c.r, g: c.g, b: c.b, a }
 }
 
-pub fn Rgba.hex(c: bloodshot.markup.Rgba) -> str {
-    let out = "#"
-    out.push(std.enc.hex_str([c.r, c.g, c.b]))
-    out
-}
-
-/// Parse `#RRGGBB` (the leading `#` optional). Returns `.None` for malformed input.
-pub fn parse_hex(s: str) -> Option<bloodshot.markup.Rgba> {
-    let raw = s.trim()
-    let t = if (raw.starts_with("#")) { raw[1..raw.len()].clone() } else { raw.clone() }
-    if (t.len() != 6u64 && t.len() != 8u64) {
-        return .None
-    }
-    let bytes = std.enc.hex_decode_vec(t) catch { _ => return .None }
-    if (bytes.len() < 3u64) {
-        return .None
-    }
-    let a: u8 = if (bytes.len() >= 4u64) { bytes[3u64] } else { 255u8 }
-    .Some(bloodshot.markup.Rgba { r: bytes[0u64], g: bytes[1u64], b: bytes[2u64], a })
-}
-
 @derive(Copy, Eq, Show)
 pub enum Tool {
     Pen
@@ -243,6 +222,31 @@ pub fn Op.push_point(mut op: bloodshot.markup.Op, x: f32, y: f32, min_dist: f32)
     }
     op.points.push(x)
     op.points.push(y)
+}
+
+/// Hit-test a text op using an estimate of its rendered bounding box.
+pub fn Op.text_hit(op: bloodshot.markup.Op, x: f32, y: f32) -> bool {
+    if (!(op.kind is .Text) || op.text.is_empty()) {
+        return false
+    }
+    let size = if (op.size < 1.0) { 1.0 } else { op.size }
+    let max_len = 0u64
+    let lines = 0u64
+    for line in op.text.split("\n") {
+        let n = line.len()
+        if (n > max_len) {
+            max_len = n
+        }
+        lines += 1u64
+    }
+    if (lines == 0u64) {
+        lines = 1u64
+    }
+    let pad_x = size * 0.28
+    let pad_y = size * 0.20
+    let w = max_len.to_f32() * size * 0.62
+    let h = lines.to_f32() * size * 1.25
+    x >= op.x1 - pad_x && x <= op.x1 + w + pad_x && y >= op.y1 - pad_y && y <= op.y1 + h + pad_y
 }
 
 /// True when an op is too small to keep after a drag gesture.

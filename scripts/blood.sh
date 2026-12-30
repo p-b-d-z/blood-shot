@@ -20,6 +20,8 @@ fi
 
 if [[ -n "${BLOOD_CC:-}" ]]; then
   cc="$BLOOD_CC"
+elif [[ -x /tmp/opencode/bin/blood-clang ]]; then
+  cc="/tmp/opencode/bin/blood-clang"
 elif [[ -x "$ROOT/scripts/blood-clang" ]]; then
   cc="$ROOT/scripts/blood-clang"
 else

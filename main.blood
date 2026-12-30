@@ -1,8 +1,8 @@
 /// BloodShot entry point: hidden tray-resident window, manual UI loop, and host polling.
 namespace bloodshot
 
-fn write_line(text: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out(text) catch { _ => {} }
+fn write_line(text: str) -> bool needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(text)?; true } catch { std.sys.IoError { .. } => false }
 }
 
 pub fn main() -> u8 {
@@ -30,24 +30,24 @@ pub fn main() -> u8 {
                 action = "show".clone()
             } else if (a == "--capture") {
                 start_hidden = true
-                capture_mode = 0i64
+                capture_mode = bloodshot.MODE_REGION.to_i64()
                 explicit_action = true
                 action = "capture".clone()
             } else if (a == "--full") {
                 start_hidden = true
-                capture_mode = 1i64
+                capture_mode = bloodshot.MODE_FULL.to_i64()
                 explicit_action = true
                 action = "full".clone()
             } else if (a == "--repeat") {
                 start_hidden = true
-                capture_mode = 2i64
+                capture_mode = bloodshot.MODE_REPEAT.to_i64()
                 explicit_action = true
                 action = "repeat".clone()
             } else if (a == "--version") {
-                write_line("BloodShot ${bloodshot.util.APP_VERSION}\n")
+                let _ = write_line("BloodShot ${bloodshot.util.APP_VERSION}\n")
                 return 0u8
             } else if (a == "--help" || a == "-h") {
-                write_line("BloodShot ${bloodshot.util.APP_VERSION} - tray screenshot tool with markup\n\nUsage: bloodshot [--tray] [--settings] [--capture|--full|--repeat] [--show]\n\n  --tray      start hidden in the system tray (used at login)\n  --settings  open the Settings page\n  --capture   take a region screenshot (uses the remembered selection)\n  --full      take a full-screen screenshot\n  --repeat    re-capture the last remembered region\n  --show      open the viewer window\n")
+                let _ = write_line("BloodShot ${bloodshot.util.APP_VERSION} - tray screenshot tool with markup\n\nUsage: bloodshot [--tray] [--settings] [--capture|--full|--repeat] [--show]\n\n  --tray      start hidden in the system tray (used at login)\n  --settings  open the Settings page\n  --capture   take a region screenshot (uses the remembered selection)\n  --full      take a full-screen screenshot\n  --repeat    re-capture the last remembered region\n  --show      open the viewer window\n")
                 return 0u8
             }
             i += 1u64
@@ -89,6 +89,11 @@ pub fn main() -> u8 {
         }
         app.icons = bloodshot.icons.upload_icons(mut sh)
         bloodshot.ui_app.configure_host(app)
+        bloodshot.ui_app.refresh_recent(mut app)
+        if (!start_settings && app.shot_path.is_empty() && app.recent.len() > 0u64) {
+            let latest = app.recent[0u64].path.clone()
+            bloodshot.ui_app.open_path(mut app, latest, bloodshot.ui_app.Page.Viewer)
+        }
         if (capture_mode >= 0i64) {
             let _ = Host.request_capture(capture_mode.to_u64())
         }
@@ -133,8 +138,9 @@ pub fn main() -> u8 {
             if (!running || app.quit_requested) {
                 break
             }
+            let thumbs_changed = bloodshot.ui_app.poll_thumbs(mut app)
             let host_changed = bloodshot.ui_app.poll_host(mut app)
-            if (host_changed) {
+            if (host_changed || thumbs_changed) {
                 scene.invalidate()
             }
             let kind = scene.step_host_with(app, mut sh, |a: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>| { bloodshot.ui_draw.draw_app(a, mut v) })

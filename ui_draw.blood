@@ -2,7 +2,11 @@
 namespace bloodshot.ui_draw
 
 const SIDEBAR_W: f32 = 230.0
-const SIDE_W: f32 = 320.0
+const SIDE_W: f32 = 384.0
+const EDIT_W: f32 = 330.0
+const RAIL_W: f32 = 60.0
+const THUMB_BOX_W: f32 = 56.0
+const THUMB_BOX_H: f32 = 38.0
 const TOPBAR_H: f32 = 72.0
 const NOTICE_H: f32 = 58.0
 
@@ -26,9 +30,6 @@ fn c_accent_border() -> ui.Color { ui.Color.srgb(126u8, 43u8, 50u8, 1.0) }
 fn c_green() -> ui.Color { ui.Color.srgb(126u8, 205u8, 142u8, 1.0) }
 fn c_green_bg() -> ui.Color { ui.Color.srgb(22u8, 42u8, 31u8, 1.0) }
 fn c_green_border() -> ui.Color { ui.Color.srgb(40u8, 92u8, 58u8, 1.0) }
-fn c_amber() -> ui.Color { ui.Color.srgb(232u8, 178u8, 92u8, 1.0) }
-fn c_amber_bg() -> ui.Color { ui.Color.srgb(46u8, 36u8, 20u8, 1.0) }
-fn c_amber_border() -> ui.Color { ui.Color.srgb(98u8, 74u8, 32u8, 1.0) }
 fn c_ink_dark() -> ui.Color { ui.Color.srgb(255u8, 244u8, 245u8, 1.0) }
 
 fn fpt(pt: f32) -> ui.Font { ui.Font { size_pt: pt, face: ui.FACE_USER } }
@@ -41,15 +42,6 @@ fn ico(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, id: ui.ImageId, pt: f32) 
 fn minf(a: f32, b: f32) -> f32 { if (a < b) { a } else { b } }
 fn maxf(a: f32, b: f32) -> f32 { if (a > b) { a } else { b } }
 fn absf(a: f32) -> f32 { if (a < 0.0) { 0.0 - a } else { a } }
-
-fn tail_join(a: str, b: str) -> str {
-    let out = a.clone()
-    if (!out.is_empty()) {
-        out.push("/")
-    }
-    out.push(b)
-    out
-}
 
 // ── primitives ───────────────────────────────────────────────────────────────
 
@@ -104,7 +96,17 @@ fn field_spec(mut v: ui.View<bloodshot.ui_app.Msg>) -> ui.FieldSpec {
     }
 }
 
+@derive(Copy, Eq, Show)
+enum ActionWidth {
+    Hug
+    Fill
+}
+
 fn action_button(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, label: str, icon: ui.ImageId, kind: u64, disabled: bool, move msg: bloodshot.ui_app.Msg) {
+    action_button_sized(mut v, key, label, icon, kind, disabled, .Hug, move msg)
+}
+
+fn action_button_sized(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, label: str, icon: ui.ImageId, kind: u64, disabled: bool, width: ActionWidth, move msg: bloodshot.ui_app.Msg) {
     let bg = match kind { 0u64 => c_accent(), 1u64 => c_surface2(), 2u64 => c_surface(), _ => c_accent_bg() }
     let hov = match kind { 0u64 => c_accent_hi(), 1u64 => c_surface3(), 2u64 => c_surface2(), _ => ui.Color.srgb(64u8, 28u8, 34u8, 1.0) }
     let bd = match kind { 0u64 => c_accent(), 1u64 => c_border(), 2u64 => c_surface(), _ => c_accent_border() }
@@ -119,7 +121,7 @@ fn action_button(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, label: str, ico
         pad: ui.Insets.xy(12.0, 8.0)
         opacity: if (disabled) { 0.42 } else { 1.0 }
     })
-    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, style: st }) { mut v =>
+    v.row(key, ui.Box { w: match width { .Hug => .Hug, .Fill => .Fill }, h: .Hug, gap: 7.0, align: .Center, justify: .Center, style: st }) { mut v =>
         if (!disabled) {
             v.on_click(move msg)
         }
@@ -130,7 +132,7 @@ fn action_button(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, label: str, ico
     }
 }
 
-fn login_tile(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, body: (mut ui.View<bloodshot.ui_app.Msg>) -> ()) {
+fn action_icon_button(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, icon: ui.ImageId, disabled: bool, move msg: bloodshot.ui_app.Msg) {
     let st = v.style(ui.Style {
         bg: .Some(c_surface2())
         hover_bg: .Some(c_surface3())
@@ -138,13 +140,51 @@ fn login_tile(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, body: (mut ui.View
         radius: 9.0
         border_w: 1.0
         border: .Some(c_border())
-        pad: ui.Insets.xy(12.0, 8.0)
+        pad: ui.Insets.xy(10.0, 8.0)
+        opacity: if (disabled) { 0.42 } else { 1.0 }
     })
-    v.col(key, ui.Box { w: .Hug, h: .Hug, justify: .Center, style: st }) { mut v => body(mut v) }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: st }) { mut v =>
+        if (!disabled) {
+            v.on_click(move msg)
+        }
+        ico(mut v, "i", icon, 15.0)
+    }
+}
+
+fn delete_button(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, key: str) {
+    let label = if (app.delete_armed) { "Confirm" } else { "Delete" }
+    let kind = if (app.delete_armed) { 0u64 } else { 3u64 }
+    let msg = if (app.delete_armed) { bloodshot.ui_app.Msg.DeleteConfirm } else { bloodshot.ui_app.Msg.DeleteRequest }
+    action_button(mut v, key, label, app.icons.trash, kind, false, move msg)
+}
+
+fn zoom_icon_button(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, icon: ui.ImageId, disabled: bool, move msg: bloodshot.ui_app.Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_surface2())
+        hover_bg: .Some(c_surface3())
+        pressed_bg: .Some(c_surface3())
+        radius: 8.0
+        border_w: 1.0
+        border: .Some(c_border_soft())
+        pad: ui.Insets.all(7.0)
+        opacity: if (disabled) { 0.36 } else { 1.0 }
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: st }) { mut v =>
+        if (!disabled) {
+            v.on_click(move msg)
+        }
+        ico(mut v, "i", icon, 16.0)
+    }
 }
 
 fn nav_item(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, key: str, ix: u64, label: str, icon: ui.ImageId, icon_on: ui.ImageId) {
-    let on = if (ix == 0u64) { app.page is bloodshot.ui_app.Page.Viewer } else { app.page is bloodshot.ui_app.Page.Settings }
+    let on = if (ix == 0u64) {
+        app.page is bloodshot.ui_app.Page.Viewer
+    } else if (ix == 1u64) {
+        app.page is bloodshot.ui_app.Page.Edit
+    } else {
+        app.page is bloodshot.ui_app.Page.Settings
+    }
     let st = v.style(ui.Style {
         bg: .Some(if (on) { c_accent_bg() } else { c_side() })
         hover_bg: .Some(if (on) { c_accent_bg() } else { c_surface() })
@@ -157,17 +197,6 @@ fn nav_item(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, key
         v.on_click(bloodshot.ui_app.Msg.Nav(ix))
         ico(mut v, "i", if (on) { icon_on } else { icon }, 20.0)
         v.text("l", label, v.style(ui.Style { color: .Some(if (on) { c_accent2() } else { c_text() }), font: fpt(13.2) }))
-    }
-}
-
-fn status_chip(mut v: ui.View<bloodshot.ui_app.Msg>, dirty: bool) {
-    let bg = if (dirty) { c_amber_bg() } else { c_green_bg() }
-    let bd = if (dirty) { c_amber_border() } else { c_green_border() }
-    let fg = if (dirty) { c_amber() } else { c_green() }
-    let label = if (dirty) { "Unsaved" } else { "Saved" }
-    let st = v.style(ui.Style { bg: .Some(bg), radius: 7.0, border_w: 1.0, border: .Some(bd), pad: ui.Insets.xy(7.0, 3.0) })
-    v.col("status", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v =>
-        v.text("t", label, v.style(ui.Style { color: .Some(fg), font: fpt(10.0) }))
     }
 }
 
@@ -199,7 +228,8 @@ fn draw_sidebar(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>)
         }
         v.spacer("gap1", .Fill, .Fixed { pt: 10.0 })
         nav_item(app, mut v, "nav-viewer", 0u64, "Viewer", app.icons.nav_viewer, app.icons.nav_viewer_on)
-        nav_item(app, mut v, "nav-settings", 1u64, "Settings", app.icons.nav_settings, app.icons.nav_settings_on)
+        nav_item(app, mut v, "nav-edit", 1u64, "Edit", app.icons.nav_edit, app.icons.nav_edit_on)
+        nav_item(app, mut v, "nav-settings", 2u64, "Settings", app.icons.nav_settings, app.icons.nav_settings_on)
         v.spacer("grow", .Fill, .Fill)
         let hk = v.style(ui.Style {
             bg: .Some(c_surface())
@@ -213,13 +243,12 @@ fn draw_sidebar(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>)
                 ico(mut v, "i", app.icons.keyboard, 15.0)
                 v.text("l", "GLOBAL HOTKEY", v.style(ui.Style { color: .Some(c_faint()), font: fpt(9.4) }))
             }
-            v.text("hk", app.cfg.hotkey, v.style(ui.Style { color: .Some(c_accent2()), font: fpt(16.0) }))
-            v.row("tray-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { bg: .Some(c_green()), radius: 4.0, corners: .Circle }) })
-                v.text("t", "Tray active", v.style(ui.Style { color: .Some(c_muted()), font: fpt(10.2) }))
-            }
+            v.text("hk", app.config.hotkey, v.style(ui.Style { color: .Some(c_accent2()), font: fpt(16.0) }))
         }
-        v.text("ver", "v${bloodshot.util.APP_VERSION} · Blood 0.0.28", v.style(ui.Style { color: .Some(c_faint()), font: fpt(9.4) }))
+        v.col("footer-actions", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            bloodshot.ui_draw.action_button_sized(mut v, "hide-tray", "Hide to tray", app.icons.eye_off, 2u64, false, .Fill, bloodshot.ui_app.Msg.HideWindow)
+            bloodshot.ui_draw.action_button_sized(mut v, "quit", "Quit BloodShot", app.icons.power, 3u64, false, .Fill, bloodshot.ui_app.Msg.Quit)
+        }
     }
 }
 
@@ -227,21 +256,53 @@ fn draw_sidebar(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>)
 
 fn draw_topbar(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
     let is_settings = app.page is bloodshot.ui_app.Page.Settings
-    let title = if (is_settings) { "Settings" } else { "Viewer" }
-    let sub = if (is_settings) { "Hotkey, capture mode, quality and startup" } else if (app.shot_w > 0u64) { "Review, mark up, and save to disk" } else { "Ready when you are — press your hotkey anywhere" }
+    let is_edit = app.page is bloodshot.ui_app.Page.Edit
+    let is_viewer = app.page is bloodshot.ui_app.Page.Viewer
+    let title = if (is_settings) { "Settings" } else if (is_edit) { "Edit" } else { "Viewer" }
+    let sub = if (is_settings) {
+        "Hotkey, capture mode, quality and startup"
+    } else if (is_edit) {
+        if (app.shot_w > 0u64) { "Zoom, mark up, and save to disk" } else { "Ready when you are - press your hotkey anywhere" }
+    } else if (app.shot_w > 0u64) {
+        "Review the screenshot - switch to Edit to mark it up"
+    } else {
+        "Ready when you are - press your hotkey anywhere"
+    }
+    let vp = v.vp()
+    let fit = bloodshot.ui_draw.fit_scale(app, bloodshot.ui_draw.stage_width(app, vp.w), vp.h - TOPBAR_H - NOTICE_H)
+    let zoom_pct = bloodshot.ui_app.zoom_label(fit * app.zoom)
     v.col("topbar", ui.Box { w: .Fill, h: .Fixed { pt: TOPBAR_H } }) { mut v =>
         v.row("topbar-row", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(22.0, 0.0) }) { mut v =>
             v.col("titles", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 v.text("title", title, v.style(ui.Style { color: .Some(c_text()), font: fpt(21.0) }))
                 v.text("sub", sub, v.style(ui.Style { color: .Some(c_muted()), font: fpt(11.4) }))
             }
-            if (!is_settings && app.shot_w > 0u64) {
+            if (is_viewer && app.shot_w > 0u64) {
+                action_button(mut v, "top-edit-open", "Edit", app.icons.nav_edit, 0u64, false, bloodshot.ui_app.Msg.Nav(1u64))
+                delete_button(app, mut v, "top-delete-viewer")
+                action_button(mut v, "top-hide-viewer", "Hide", app.icons.eye_off, 2u64, false, bloodshot.ui_app.Msg.HideWindow)
+            }
+            if (is_edit && app.shot_w > 0u64) {
+                v.row("zoom-controls", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, style: v.style(ui.Style {
+                    bg: .Some(c_surface())
+                    radius: 10.0
+                    border_w: 1.0
+                    border: .Some(c_border_soft())
+                    pad: ui.Insets.xy(4.0, 4.0)
+                }) }) { mut v =>
+                    zoom_icon_button(mut v, "zoom-out", app.icons.zoom_out, app.zoom <= bloodshot.ui_app.ZOOM_MIN + 0.0001, bloodshot.ui_app.Msg.ZoomOut)
+                    action_button(mut v, "zoom-fit", "Fit $zoom_pct", ui.ImageId.none(), 2u64, false, bloodshot.ui_app.Msg.ZoomReset)
+                    zoom_icon_button(mut v, "zoom-in", app.icons.zoom_in, app.zoom >= bloodshot.ui_app.ZOOM_MAX - 0.0001, bloodshot.ui_app.Msg.ZoomIn)
+                }
                 action_button(mut v, "top-undo", "Undo", app.icons.undo, 1u64, app.undo_ops.len() == 0u64, bloodshot.ui_app.Msg.Undo)
                 action_button(mut v, "top-redo", "Redo", app.icons.redo, 1u64, app.redo_ops.len() == 0u64, bloodshot.ui_app.Msg.Redo)
-                action_button(mut v, "top-hide", "Hide", app.icons.x, 2u64, false, bloodshot.ui_app.Msg.HideWindow)
+                action_button(mut v, "top-clear", "Clear", app.icons.trash, 3u64, app.ops.len() == 0u64, bloodshot.ui_app.Msg.ClearOps)
+                delete_button(app, mut v, "top-delete-edit")
+                action_button(mut v, "top-hide", "Hide", app.icons.eye_off, 2u64, false, bloodshot.ui_app.Msg.HideWindow)
             }
             if (is_settings) {
                 action_button(mut v, "top-viewer", "Viewer", app.icons.nav_viewer, 1u64, false, bloodshot.ui_app.Msg.Nav(0u64))
+                action_button(mut v, "top-edit", "Edit", app.icons.nav_edit, 1u64, false, bloodshot.ui_app.Msg.Nav(1u64))
             }
         }
         v.rect("topbar-line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c_border_soft()) }) })
@@ -274,64 +335,52 @@ fn draw_notice(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) 
 
 // ── empty state ──────────────────────────────────────────────────────────────
 
-fn tip_pill(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, icon: ui.ImageId, label: str) {
-    let st = v.style(ui.Style {
-        bg: .Some(c_surface())
-        radius: 10.0
-        border_w: 1.0
-        border: .Some(c_border())
-        pad: ui.Insets.xy(12.0, 9.0)
-    })
-    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, style: st }) { mut v =>
-        ico(mut v, "i", icon, 16.0)
-        v.text("t", label, v.style(ui.Style { color: .Some(c_text()), font: fpt(11.6) }))
+fn info_line(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, icon: ui.ImageId, label: str) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+        ico(mut v, "i", icon, 14.0)
+        v.text("t", label, v.style(ui.Style { color: .Some(c_muted()), font: fpt(11.0) }))
     }
 }
 
 fn draw_empty(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
-    let last = app.cfg.last_selection
+    let last = app.config.last_selection
     let last_ok = last.valid()
-    v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 13.0, pad: ui.Insets.all(24.0) }) { mut v =>
-        let tile = v.style(ui.Style {
-            bg: .Some(c_surface())
-            radius: 26.0
-            border_w: 1.0
-            border: .Some(c_accent_border())
-            pad: ui.Insets.all(20.0)
-        })
-        v.col("hero-tile", ui.Box { w: .Hug, h: .Hug, style: tile }) { mut v =>
-            ico(mut v, "drop", app.icons.brand, 60.0)
-        }
-        v.text("title", "No screenshot yet", v.style(ui.Style { color: .Some(c_text()), font: fpt(25.0) }))
-        let sub = "Press ${app.cfg.hotkey} anywhere to capture, or use the tray menu. Drag to select a region — BloodShot remembers it next time."
-        v.text_box("sub", sub, .Fixed { pt: 560.0 }, .Hug, v.style(ui.Style {
-            color: .Some(c_muted())
-            font: fpt(13.0)
-            text_align: .Some(ui.TextAlign.Center)
-        }))
-        v.row("empty-actions", ui.Box { w: .Hug, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
-            action_button(mut v, "take", "Take screenshot", app.icons.crop, 0u64, false, bloodshot.ui_app.Msg.Take(0u64))
-            action_button(mut v, "full", "Full screen", app.icons.monitor, 1u64, false, bloodshot.ui_app.Msg.Take(1u64))
-            action_button(mut v, "repeat", "Repeat last selection", app.icons.repeat, 2u64, !last_ok, bloodshot.ui_app.Msg.Take(2u64))
-        }
-        if (last_ok) {
-            let ls = "Remembered selection: ${last.w} × ${last.h} at (${last.x}, ${last.y})"
-            v.row("last-chip", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, style: v.style(ui.Style {
-                bg: .Some(c_surface2())
-                radius: 8.0
+    let save_dir = if (app.config.save_dir.is_empty()) { "~/Pictures/BloodShot" } else { bloodshot.util.tail_path(app.resolved_save, 42u64) }
+    v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.all(24.0) }) { mut v =>
+        v.col("empty-copy", ui.Box { w: .Fill, h: .Hug, max_w: 560.0, align: .Center, gap: 12.0 }) { mut v =>
+            let tile = v.style(ui.Style {
+                bg: .Some(c_surface())
+                radius: 24.0
                 border_w: 1.0
-                border: .Some(c_border())
-                pad: ui.Insets.xy(10.0, 6.0)
-            }) }) { mut v =>
-                ico(mut v, "i", app.icons.crop, 14.0)
-                v.text("t", ls, v.style(ui.Style { color: .Some(c_muted()), font: fpt(11.0) }))
+                border: .Some(c_accent_border())
+                pad: ui.Insets.all(18.0)
+            })
+            v.col("hero-tile", ui.Box { w: .Hug, h: .Hug, style: tile }) { mut v =>
+                ico(mut v, "drop", app.icons.brand, 52.0)
             }
-        }
-        v.spacer("gap2", .Fill, .Fixed { pt: 4.0 })
-        v.row("tips", ui.Box { w: .Hug, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
-            tip_pill(mut v, "tip1", app.icons.save, "Always saved to disk")
-            tip_pill(mut v, "tip2", app.icons.palette, "Lines, shapes, arrows and text")
-            tip_pill(mut v, "tip3", app.icons.folder_open, "Default: ~/Pictures/BloodShot")
+            v.text("title", "No screenshot open", v.style(ui.Style { color: .Some(c_text()), font: fpt(25.0) }))
+            let sub = "Press ${app.config.hotkey} anywhere to capture a region, or use the tray menu. Then add lines, shapes and text."
+            v.text_box("sub", sub, .Fill, .Hug, v.style(ui.Style {
+                color: .Some(c_muted())
+                font: fpt(12.8)
+                text_align: .Some(ui.TextAlign.Center)
+            }))
+            v.col("empty-actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                action_button(mut v, "take", "Take screenshot", app.icons.crop, 0u64, false, bloodshot.ui_app.Msg.Take(0u64))
+                v.row("empty-secondary", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    action_button(mut v, "full", "Full screen", app.icons.monitor, 1u64, false, bloodshot.ui_app.Msg.Take(1u64))
+                    action_button(mut v, "repeat", "Repeat last region", app.icons.repeat, 1u64, !last_ok, bloodshot.ui_app.Msg.Take(2u64))
+                }
+            }
+            v.col("empty-details", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                let region_label = if (last_ok) {
+                    "Remembered region  ${last.w} × ${last.h} at (${last.x}, ${last.y})"
+                } else {
+                    "No region remembered yet"
+                }
+                info_line(mut v, "last-region", app.icons.crop, region_label)
+                info_line(mut v, "save-info", app.icons.save, "Captures save automatically to ${save_dir}")
+            }
         }
     }
 }
@@ -462,7 +511,7 @@ fn paint_marker_chunk(op: bloodshot.markup.Op, scale: f32, start_seg: u64, max_s
     }
 }
 
-fn paint_shape(op: bloodshot.markup.Op, scale: f32, mut c: ui.canvas.Ctx) {
+fn paint_outline(op: bloodshot.markup.Op, scale: f32, mut c: ui.canvas.Ctx) {
     let ink = ui_ink(op.color)
     let wd = maxf(1.0, op.width * scale)
     let st = ui.canvas.StrokeStyle { width: wd, ink, caps: ui.CAP_ROUND }
@@ -471,7 +520,6 @@ fn paint_shape(op: bloodshot.markup.Op, scale: f32, mut c: ui.canvas.Ctx) {
     match op.kind {
         .Line => c.line(p1, p2, st)
         .Arrow => {
-            c.line(p1, p2, st)
             let dx = p2.x - p1.x
             let dy = p2.y - p1.y
             let len = std.f32.sqrt(dx * dx + dy * dy)
@@ -481,12 +529,16 @@ fn paint_shape(op: bloodshot.markup.Op, scale: f32, mut c: ui.canvas.Ctx) {
                 let head0 = (op.width * 4.2 + 6.0) * scale
                 let head1 = if (head0 > len * 0.55) { len * 0.55 } else { head0 }
                 let head = if (head1 < 6.0 * scale) { 6.0 * scale } else { head1 }
-                let half = head * 0.52
-                let bx = p2.x - ux * head
-                let by = p2.y - uy * head
+                let head_clamped = if (head > len) { len } else { head }
+                let half = head_clamped * 0.52
+                let bx = p2.x - ux * head_clamped
+                let by = p2.y - uy * head_clamped
+                c.line(p1, ui.canvas.Pt.new(bx, by), st)
                 let px = (0.0 - uy) * half
                 let py = ux * half
                 c.tri_solid(p2, ui.canvas.Pt.new(bx + px, by + py), ui.canvas.Pt.new(bx - px, by - py), ink, 0u32)
+            } else {
+                c.line(p1, p2, st)
             }
         }
         .Rect => {
@@ -558,9 +610,37 @@ fn draw_op(op: bloodshot.markup.Op, key: str, dw: f32, dh: f32, scale: f32, mut 
         }
     } else {
         v.canvas(key, ui.Size { w: dw, h: dh }) { mut c, _ =>
-            paint_shape(op, scale, mut c)
+            paint_outline(op, scale, mut c)
         }
     }
+}
+
+fn edit_panel_w(app: bloodshot.ui_app.App) -> f32 {
+    if (app.edit_open) { EDIT_W } else { RAIL_W }
+}
+
+fn recent_panel_w(app: bloodshot.ui_app.App) -> f32 {
+    if (app.recent_open) { SIDE_W } else { RAIL_W }
+}
+
+fn stage_width(app: bloodshot.ui_app.App, vp_w: f32) -> f32 {
+    if (app.page is bloodshot.ui_app.Page.Edit) {
+        let has_shot = app.shot_w > 0u64 && !app.image_id.is_none()
+        let edit_w = if (has_shot) { bloodshot.ui_draw.edit_panel_w(app) } else { 0.0 }
+        vp_w - SIDEBAR_W - edit_w - bloodshot.ui_draw.recent_panel_w(app)
+    } else {
+        vp_w - SIDEBAR_W - bloodshot.ui_draw.recent_panel_w(app)
+    }
+}
+
+pub fn fit_scale(app: bloodshot.ui_app.App, area_w: f32, area_h: f32) -> f32 {
+    let pad = 16.0
+    let avail_w = maxf(80.0, area_w - pad * 2.0)
+    let avail_h = maxf(80.0, area_h - pad * 2.0)
+    let sw = maxf(1.0, app.shot_w.to_f32())
+    let sh = maxf(1.0, app.shot_h.to_f32())
+    let s = minf(avail_w / sw, avail_h / sh)
+    if (s > 4.0) { 4.0 } else if (s < 0.02) { 0.02 } else { s }
 }
 
 fn draw_stage(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, area_w: f32, area_h: f32) {
@@ -569,16 +649,31 @@ fn draw_stage(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, a
     let avail_h = maxf(80.0, area_h - pad * 2.0)
     let sw = app.shot_w.to_f32()
     let sh = app.shot_h.to_f32()
-    let scale = minf(avail_w / sw, avail_h / sh)
-    if (scale > 4.0) { scale = 4.0 }
-    if (scale < 0.02) { scale = 0.02 }
+    let fit = bloodshot.ui_draw.fit_scale(app, area_w, area_h)
+    let scale = fit * app.zoom
     let dw = maxf(1.0, sw * scale)
     let dh = maxf(1.0, sh * scale)
     let img_w = sw
     let img_h = sh
-    let tool_is_text = app.tool is bloodshot.markup.Tool.Text
+    let tool_is_text = bloodshot.markup.Tool.is_text(app.tool)
+    let max_pan_x = maxf(0.0, (dw - avail_w) * 0.5) + 24.0
+    let max_pan_y = maxf(0.0, (dh - avail_h) * 0.5) + 24.0
+    let pan_x = bloodshot.util.clamp_f32(app.pan_x, 0.0 - max_pan_x, max_pan_x)
+    let pan_y = bloodshot.util.clamp_f32(app.pan_y, 0.0 - max_pan_y, max_pan_y)
+    let pad_l = pad + maxf(0.0, pan_x) * 2.0
+    let pad_r = pad + maxf(0.0, 0.0 - pan_x) * 2.0
+    let pad_t = pad + maxf(0.0, pan_y) * 2.0
+    let pad_b = pad + maxf(0.0, 0.0 - pan_y) * 2.0
 
-    v.col("stage", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(pad) }) { mut v =>
+    let stage_st = v.style(ui.Style { clip_children: true })
+    v.col("stage", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Center
+        justify: .Center
+        pad: ui.Insets { left: pad_l, top: pad_t, right: pad_r, bottom: pad_b }
+        style: stage_st
+    }) { mut v =>
         let stack_st = v.style(ui.Style {
             bg: .Some(c_surface())
             radius: 10.0
@@ -599,6 +694,58 @@ fn draw_stage(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, a
                 bloodshot.ui_draw.text_overlay("text-edit", preview, app.text_ax * scale, app.text_ay * scale, app.text_size * scale, app.text_font, app.text_color, mut v)
             }
         }
+        let panning = app.panning
+        v.on_input_masked(
+            ui.InputMask.of(.Wheel).with(.Down).with(.Move).with(.Up).with(.Cancel),
+            |move ev: ui.InputEvent| -> ui.Reply<bloodshot.ui_app.Msg> {
+                match ev.kind {
+                    .Wheel { dx, dy, .. } => {
+                        if (ev.mods.cmd) {
+                            if (dy < 0.0) {
+                                .Send(bloodshot.ui_app.Msg.ZoomWheel(1.1))
+                            } else if (dy > 0.0) {
+                                .Send(bloodshot.ui_app.Msg.ZoomWheel(0.9))
+                            } else {
+                                .Take
+                            }
+                        } else if (app.zoom > 1.0001 && (dx != 0.0 || dy != 0.0)) {
+                            .Send(bloodshot.ui_app.Msg.PanBy(0.0 - dx, 0.0 - dy))
+                        } else {
+                            .Pass
+                        }
+                    }
+                    .Down { button, .. } => {
+                        if (button is ui.Button.Middle) {
+                            .Send(bloodshot.ui_app.Msg.PanStart(ev.x, ev.y))
+                        } else {
+                            .Pass
+                        }
+                    }
+                    .Move => {
+                        if (panning) {
+                            .Send(bloodshot.ui_app.Msg.PanMove(ev.x, ev.y))
+                        } else {
+                            .Pass
+                        }
+                    }
+                    .Up { button } => {
+                        if (button is ui.Button.Middle && panning) {
+                            .Send(bloodshot.ui_app.Msg.PanEnd)
+                        } else {
+                            .Pass
+                        }
+                    }
+                    .Cancel => {
+                        if (panning) {
+                            .Send(bloodshot.ui_app.Msg.PanEnd)
+                        } else {
+                            .Pass
+                        }
+                    }
+                    _ => .Pass
+                }
+            },
+        )
         v.on_drag(|ev: ui.DragEvent| -> Option<bloodshot.ui_app.Msg> {
             let phase = match ev.kind {
                 .Start => 0u64
@@ -612,7 +759,13 @@ fn draw_stage(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, a
             let cy = if (iy < 0.0) { 0.0 } else if (iy > img_h) { img_h } else { iy }
             if (tool_is_text) {
                 if (phase == 0u64) {
-                    .Some(bloodshot.ui_app.Msg.TextInputAt(cx, cy, scale))
+                    if (bloodshot.ui_app.text_op_at(app, cx, cy) > 0u64) {
+                        .Some(bloodshot.ui_app.Msg.Drag { phase, ix: cx, iy: cy, scale })
+                    } else {
+                        .Some(bloodshot.ui_app.Msg.TextInputAt(cx, cy, scale))
+                    }
+                } else if (app.dragging_text) {
+                    .Some(bloodshot.ui_app.Msg.Drag { phase, ix: cx, iy: cy, scale })
                 } else {
                     .None
                 }
@@ -623,24 +776,187 @@ fn draw_stage(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, a
     }
 }
 
-// ── viewer side panel ────────────────────────────────────────────────────────
+// ── read-only viewer ─────────────────────────────────────────────────────────
+
+fn recent_thumb(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, key: str, shot: bloodshot.ui_app.RecentShot, selected: bool) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_surface3())
+        radius: 6.0
+        border_w: 1.0
+        border: .Some(if (selected) { c_accent_border() } else { c_border_soft() })
+        pad: ui.Insets.all(2.0)
+        clip_children: true
+    })
+    v.row(key, ui.Box {
+        w: .Fixed { pt: THUMB_BOX_W }
+        h: .Fixed { pt: THUMB_BOX_H }
+        align: .Center
+        justify: .Center
+        style: st
+    }) { mut v =>
+        if (!shot.thumb.is_none() && shot.thumb_w > 0u64 && shot.thumb_h > 0u64) {
+            let avail_w = THUMB_BOX_W - 6.0
+            let avail_h = THUMB_BOX_H - 6.0
+            let fit = minf(avail_w / shot.thumb_w.to_f32(), avail_h / shot.thumb_h.to_f32())
+            let dw = maxf(1.0, shot.thumb_w.to_f32() * fit)
+            let dh = maxf(1.0, shot.thumb_h.to_f32() * fit)
+            v.image("img", ui.Size { w: dw, h: dh }, shot.thumb)
+        } else {
+            ico(mut v, "ph", app.icons.image, 16.0)
+        }
+    }
+}
+
+fn recent_row(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, key: str, shot: bloodshot.ui_app.RecentShot) {
+    let selected = shot.path == app.shot_path
+    let st = v.style(ui.Style {
+        bg: .Some(if (selected) { c_accent_bg() } else { c_surface2() })
+        hover_bg: .Some(if (selected) { c_accent_bg() } else { c_surface3() })
+        pressed_bg: .Some(c_surface3())
+        radius: 9.0
+        border_w: 1.0
+        border: .Some(if (selected) { c_accent_border() } else { c_border_soft() })
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    let name = bloodshot.util.tail_path(bloodshot.util.basename(shot.path), 26u64)
+    let meta = "${bloodshot.util.format_bytes(shot.bytes)}  ·  ${shot.modified_text}"
+    v.row(key, ui.Box { w: .Fill, gap: 10.0, align: .Center, style: st }) { mut v =>
+        v.on_click(bloodshot.ui_app.Msg.RecentPick(shot.path.clone()))
+        bloodshot.ui_draw.recent_thumb(app, mut v, "thumb", shot, selected)
+        v.col("copy", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text("name", name, v.style(ui.Style { color: .Some(if (selected) { c_accent2() } else { c_text() }), font: fpt(11.4) }))
+            v.text("meta", meta, v.style(ui.Style { color: .Some(c_muted()), font: fpt(9.8) }))
+        }
+    }
+}
+
+fn draw_side_rail(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, toggle_key: str, icon: ui.ImageId, toggle_icon: ui.ImageId, move msg: bloodshot.ui_app.Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_side())
+        border_w: 1.0
+        border: .Some(c_border_soft())
+    })
+    let head_st = v.style(ui.Style {
+        pad: ui.Insets { left: 0.0, top: 15.0, right: 0.0, bottom: 0.0, specified: true }
+    })
+    v.col(key, ui.Box { w: .Fixed { pt: RAIL_W }, h: .Fill, gap: 8.0, align: .Center, style: st }) { mut v =>
+        v.row("${key}-head", ui.Box { w: .Fill, h: .Hug, justify: .Center, style: head_st }) { mut v =>
+            zoom_icon_button(mut v, toggle_key, toggle_icon, false, move msg)
+        }
+        ico(mut v, "i", icon, 16.0)
+    }
+}
+
+fn draw_recent_panel(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_side())
+        border_w: 1.0
+        border: .Some(c_border_soft())
+        pad: ui.Insets.all(14.0)
+    })
+    v.scroll("recent-side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 10.0, style: st }) { mut v =>
+        v.row("rh", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            ico(mut v, "i", app.icons.clock, 17.0)
+            v.text_box("t", "Recent screenshots", .Fill, .Hug, v.style(ui.Style { color: .Some(c_text()), font: fpt(13.0) }))
+            zoom_icon_button(mut v, "recent-refresh", app.icons.repeat, false, bloodshot.ui_app.Msg.RecentRefresh)
+            zoom_icon_button(mut v, "recent-collapse", app.icons.chevron_right, false, bloodshot.ui_app.Msg.ToggleRecent)
+        }
+        if (app.recent.len() == 0u64) {
+            hint(mut v, "recent-empty", "No screenshots saved yet. Captures appear here newest first.")
+        } else {
+            for i in 0..app.recent.len() {
+                bloodshot.ui_draw.recent_row(app, mut v, "recent-$i", app.recent[i])
+            }
+        }
+    }
+}
+
+fn draw_recent_sidebar(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
+    if (app.recent_open) {
+        bloodshot.ui_draw.draw_recent_panel(app, mut v)
+    } else {
+        bloodshot.ui_draw.draw_side_rail(mut v, "recent-rail", "recent-expand", app.icons.clock, app.icons.chevron_left, bloodshot.ui_app.Msg.ToggleRecent)
+    }
+}
+
+fn draw_view_only(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
+    let vp = v.vp()
+    let area_w = bloodshot.ui_draw.stage_width(app, vp.w)
+    let area_h = vp.h - TOPBAR_H - NOTICE_H
+    v.row("viewer-row", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+        v.col("viewer-main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            bloodshot.ui_draw.draw_notice(app, mut v)
+            if (app.shot_w == 0u64 || app.image_id.is_none()) {
+                v.col("viewer-empty", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    bloodshot.ui_draw.draw_empty(app, mut v)
+                }
+            } else {
+                let scale = bloodshot.ui_draw.fit_scale(app, area_w, area_h)
+                let dw = maxf(1.0, app.shot_w.to_f32() * scale)
+                let dh = maxf(1.0, app.shot_h.to_f32() * scale)
+                let stage_st = v.style(ui.Style { clip_children: true })
+                v.col("viewer-stage", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    justify: .Center
+                    pad: ui.Insets.all(16.0)
+                    style: stage_st
+                }) { mut v =>
+                    let stack_st = v.style(ui.Style {
+                        bg: .Some(c_surface())
+                        radius: 10.0
+                        border_w: 1.0
+                        border: .Some(c_border())
+                        clip_children: true
+                    })
+                    v.stack("viewer-shot", ui.Box { w: .Fixed { pt: dw }, h: .Fixed { pt: dh }, style: stack_st }) { mut v =>
+                        v.image("shot", ui.Size { w: dw, h: dh }, app.image_id)
+                    }
+                }
+                v.on_input_masked(
+                    ui.InputMask.of(.Wheel),
+                    |move ev: ui.InputEvent| -> ui.Reply<bloodshot.ui_app.Msg> {
+                        match ev.kind {
+                            .Wheel { dx, dy, .. } => {
+                                let step = bloodshot.ui_app.wheel_step(dx, dy)
+                                if (step == 0i64) {
+                                    .Pass
+                                } else {
+                                    .Send(bloodshot.ui_app.Msg.ViewerStep(step))
+                                }
+                            }
+                            _ => .Pass
+                        }
+                    },
+                )
+            }
+        }
+        bloodshot.ui_draw.draw_recent_sidebar(app, mut v)
+    }
+}
+
+// ── edit side panel ──────────────────────────────────────────────────────────
 
 fn draw_file_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
-    let name = bloodshot.util.tail_path(bloodshot.util.basename(app.shot_path), 18u64)
-    let folder = std.path.parent(app.shot_path) catch { _ => "" }
+    let name = bloodshot.util.basename(app.shot_path)
+    let folder = std.path.parent(app.shot_path) catch { std.NotFound => "." }
     let meta = "${app.shot_w} × ${app.shot_h}  ·  ${bloodshot.model.ImageFormat.label(app.shot_format)}  ·  ${bloodshot.util.format_bytes(app.shot_bytes)}"
     card(mut v, "file-card", 7.0) { mut v =>
-        v.row("frow1", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            ico(mut v, "i", app.icons.image, 16.0)
-            v.text_box("name", name, .Fill, .Hug, v.style(ui.Style { color: .Some(c_text()), font: fpt(12.4) }))
-            status_chip(mut v, app.dirty)
+        v.row("fh", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            ico(mut v, "i", app.icons.file, 17.0)
+            v.text_box("t", "File", .Fill, .Hug, v.style(ui.Style { color: .Some(c_text()), font: fpt(15.0) }))
         }
-        v.text("meta", meta, v.style(ui.Style { color: .Some(c_muted()), font: fpt(10.8) }))
-        v.text("folder", bloodshot.util.tail_path(folder, 34u64), v.style(ui.Style { color: .Some(c_faint()), font: fpt(10.0) }))
+        v.text_box("name", name, .Fill, .Hug, v.style(ui.Style { color: .Some(c_text()), font: fpt(12.4) }))
+        v.text_box("meta", meta, .Fill, .Hug, v.style(ui.Style { color: .Some(c_muted()), font: fpt(10.8) }))
+        v.text_box("folder", folder, .Fill, .Hug, v.style(ui.Style { color: .Some(c_faint()), font: fpt(10.0) }))
         v.row("factions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
             let save_kind = if (app.dirty) { 0u64 } else { 1u64 }
-            action_button(mut v, "save", "Save", app.icons.save, save_kind, false, bloodshot.ui_app.Msg.Save)
-            action_button(mut v, "copy", "Save copy", app.icons.copy, 1u64, false, bloodshot.ui_app.Msg.SaveCopy)
+            let save_label = if (app.dirty) { "Save" } else { "Saved" }
+            let save_icon = if (app.dirty) { app.icons.save } else { app.icons.check }
+            action_button_sized(mut v, "save", save_label, save_icon, save_kind, !app.dirty, .Fill, bloodshot.ui_app.Msg.Save)
+            action_button_sized(mut v, "copy", "Save copy", app.icons.copy, 1u64, false, .Fill, bloodshot.ui_app.Msg.SaveCopy)
+            action_icon_button(mut v, "copy-clipboard", app.icons.copy, false, bloodshot.ui_app.Msg.CopyClipboard)
         }
     }
 }
@@ -664,23 +980,47 @@ fn tool_chip(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, label: str, icon: u
 fn draw_tools_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
     card(mut v, "tools-card", 9.0) { mut v =>
         heading(mut v, "th", app.icons.image, "Markup")
+        let tools: [bloodshot.markup.Tool; 7] = [
+            bloodshot.markup.Tool.Pen,
+            bloodshot.markup.Tool.Line,
+            bloodshot.markup.Tool.Arrow,
+            bloodshot.markup.Tool.Rect,
+            bloodshot.markup.Tool.Ellipse,
+            bloodshot.markup.Tool.Highlighter,
+            bloodshot.markup.Tool.Text,
+        ]
+        let tool_icons: [ui.ImageId; 7] = [
+            app.icons.tool_pen,
+            app.icons.tool_line,
+            app.icons.tool_arrow,
+            app.icons.tool_rect,
+            app.icons.tool_ellipse,
+            app.icons.tool_marker,
+            app.icons.tool_text,
+        ]
         v.row("tr1", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-            let t0 = app.tool is bloodshot.markup.Tool.Pen
-            let t1 = app.tool is bloodshot.markup.Tool.Line
-            let t2 = app.tool is bloodshot.markup.Tool.Arrow
-            let t3 = app.tool is bloodshot.markup.Tool.Rect
-            tool_chip(mut v, "tool-0", "Pen", app.icons.tool_pen, t0, bloodshot.ui_app.Msg.ToolPick(0u64))
-            tool_chip(mut v, "tool-1", "Line", app.icons.tool_line, t1, bloodshot.ui_app.Msg.ToolPick(1u64))
-            tool_chip(mut v, "tool-2", "Arrow", app.icons.tool_arrow, t2, bloodshot.ui_app.Msg.ToolPick(2u64))
-            tool_chip(mut v, "tool-3", "Rect", app.icons.tool_rect, t3, bloodshot.ui_app.Msg.ToolPick(3u64))
+            for i in 0..4u64 {
+                tool_chip(
+                    mut v,
+                    "tool-$i",
+                    bloodshot.markup.Tool.label(tools[i]),
+                    tool_icons[i],
+                    app.tool == tools[i],
+                    bloodshot.ui_app.Msg.ToolPick(bloodshot.markup.Tool.ix(tools[i])),
+                )
+            }
         }
         v.row("tr2", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-            let t4 = app.tool is bloodshot.markup.Tool.Ellipse
-            let t5 = app.tool is bloodshot.markup.Tool.Highlighter
-            let t6 = app.tool is bloodshot.markup.Tool.Text
-            tool_chip(mut v, "tool-4", "Circle", app.icons.tool_ellipse, t4, bloodshot.ui_app.Msg.ToolPick(4u64))
-            tool_chip(mut v, "tool-5", "Marker", app.icons.tool_marker, t5, bloodshot.ui_app.Msg.ToolPick(5u64))
-            tool_chip(mut v, "tool-6", "Text", app.icons.tool_text, t6, bloodshot.ui_app.Msg.ToolPick(6u64))
+            for i in 4..7u64 {
+                tool_chip(
+                    mut v,
+                    "tool-$i",
+                    bloodshot.markup.Tool.label(tools[i]),
+                    tool_icons[i],
+                    app.tool == tools[i],
+                    bloodshot.ui_app.Msg.ToolPick(bloodshot.markup.Tool.ix(tools[i])),
+                )
+            }
         }
     }
 }
@@ -698,19 +1038,21 @@ fn color_swatch(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, c: bloodshot.mar
 }
 
 fn draw_options_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
-    let is_text = app.tool is bloodshot.markup.Tool.Text
+    let is_text = bloodshot.markup.Tool.is_text(app.tool)
     card(mut v, "options-card", 8.0) { mut v =>
         heading(mut v, "oh", app.icons.palette, if (is_text) { "Text" } else { "Stroke" })
         if (is_text) {
             v.field("text-input", "Type text, then press Enter", app.text_input, field_spec(mut v), { move s => bloodshot.ui_app.Msg.TextInput(s) })
-            v.text("te-hint", if (app.editing_text) { "Live on the image — Enter places it, Esc cancels." } else { "Click the image to set a spot, or type here to add text." }, v.style(ui.Style { color: .Some(c_muted()), font: fpt(10.4) }))
+            v.text("te-hint", if (app.editing_text) { "Live on the image - Enter places it, Esc cancels." } else { "Click the image to set a spot, or type here to add text." }, v.style(ui.Style { color: .Some(c_muted()), font: fpt(10.4) }))
             v.row("fonts1", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                bloodshot.ui_draw.font_chip(mut v, "font-0", "Blood Mono", app.text_font == 0u8, bloodshot.ui_app.Msg.FontPick(0u64))
-                bloodshot.ui_draw.font_chip(mut v, "font-1", "Sans", app.text_font == 1u8, bloodshot.ui_app.Msg.FontPick(1u64))
+                for i in 0..2u64 {
+                    bloodshot.ui_draw.font_chip(mut v, "font-$i", bloodshot.markup.font_label(i), app.text_font == i.to_u8(), bloodshot.ui_app.Msg.FontPick(i))
+                }
             }
             v.row("fonts2", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                bloodshot.ui_draw.font_chip(mut v, "font-2", "Serif", app.text_font == 2u8, bloodshot.ui_app.Msg.FontPick(2u64))
-                bloodshot.ui_draw.font_chip(mut v, "font-3", "Mono", app.text_font == 3u8, bloodshot.ui_app.Msg.FontPick(3u64))
+                for i in 2..bloodshot.markup.FONT_COUNT {
+                    bloodshot.ui_draw.font_chip(mut v, "font-$i", bloodshot.markup.font_label(i), app.text_font == i.to_u8(), bloodshot.ui_app.Msg.FontPick(i))
+                }
             }
             v.row("tsize-row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
                 v.text("k", "Size", v.style(ui.Style { color: .Some(c_muted()), font: fpt(11.0) }))
@@ -766,63 +1108,55 @@ fn tool_hint(t: bloodshot.markup.Tool) -> str {
         .Rect => "Drag to outline a rectangle."
         .Ellipse => "Drag to outline an ellipse."
         .Highlighter => "Drag to paint a translucent highlight."
-        .Text => "Click the image and type."
+        .Text => "Click the image and type, or drag existing text to move it."
     }
 }
 
-fn draw_edit_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
-    card(mut v, "edit-card", 8.0) { mut v =>
-        v.row("eh", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            ico(mut v, "i", app.icons.sliders, 17.0)
-            v.text_box("t", "Annotations  ${app.ops.len()}", .Fill, .Hug, v.style(ui.Style { color: .Some(c_text()), font: fpt(13.0) }))
+fn draw_edit_sidebar(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
+    if (!app.edit_open) {
+        bloodshot.ui_draw.draw_side_rail(mut v, "edit-rail", "edit-expand", app.icons.nav_edit, app.icons.chevron_left, bloodshot.ui_app.Msg.ToggleEditSide)
+        return
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(c_side())
+        border_w: 1.0
+        border: .Some(c_border_soft())
+        pad: ui.Insets.all(14.0)
+    })
+    v.scroll("side", ui.Box { w: .Fixed { pt: EDIT_W }, h: .Fill, gap: 12.0, style: st }) { mut v =>
+        v.row("side-head", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            ico(mut v, "i", app.icons.nav_edit, 17.0)
+            v.text_box("t", "Edit tools", .Fill, .Hug, v.style(ui.Style { color: .Some(c_text()), font: fpt(13.0) }))
+            zoom_icon_button(mut v, "edit-collapse", app.icons.chevron_right, false, bloodshot.ui_app.Msg.ToggleEditSide)
         }
-        v.row("eactions", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
-            action_button(mut v, "undo", "Undo", app.icons.undo, 1u64, app.undo_ops.len() == 0u64, bloodshot.ui_app.Msg.Undo)
-            action_button(mut v, "redo", "Redo", app.icons.redo, 1u64, app.redo_ops.len() == 0u64, bloodshot.ui_app.Msg.Redo)
-            action_button(mut v, "clear", "Clear", app.icons.trash, 3u64, app.ops.len() == 0u64, bloodshot.ui_app.Msg.ClearOps)
-        }
-        v.row("eopen", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
-            action_button(mut v, "open-folder", "Open folder", app.icons.folder_open, 2u64, false, bloodshot.ui_app.Msg.OpenFolder)
-            action_button(mut v, "hide", "Hide to tray", app.icons.x, 2u64, false, bloodshot.ui_app.Msg.HideWindow)
-        }
+        bloodshot.ui_draw.draw_file_card(app, mut v)
+        bloodshot.ui_draw.draw_tools_card(app, mut v)
+        bloodshot.ui_draw.draw_options_card(app, mut v)
     }
 }
 
 fn draw_viewer(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
     let vp = v.vp()
-    let notice_h = NOTICE_H
-    if (app.shot_w == 0u64 || app.image_id.is_none()) {
-        bloodshot.ui_draw.draw_empty(app, mut v)
-        return
-    }
-    let area_w = vp.w - SIDEBAR_W - SIDE_W
-    let area_h = vp.h - TOPBAR_H - notice_h
+    let has_shot = app.shot_w > 0u64 && !app.image_id.is_none()
+    let area_w = bloodshot.ui_draw.stage_width(app, vp.w)
+    let area_h = vp.h - TOPBAR_H - NOTICE_H
     v.row("viewer-row", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-        bloodshot.ui_draw.draw_stage(app, mut v, area_w, area_h)
-        let st = v.style(ui.Style {
-            bg: .Some(c_side())
-            border_w: 1.0
-            border: .Some(c_border_soft())
-            pad: ui.Insets.all(14.0)
-        })
-        v.scroll("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 12.0, style: st }) { mut v =>
-            bloodshot.ui_draw.draw_file_card(app, mut v)
-            bloodshot.ui_draw.draw_tools_card(app, mut v)
-            bloodshot.ui_draw.draw_options_card(app, mut v)
-            bloodshot.ui_draw.draw_edit_card(app, mut v)
+        v.col("edit-main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            bloodshot.ui_draw.draw_notice(app, mut v)
+            if (!has_shot) {
+                bloodshot.ui_draw.draw_empty(app, mut v)
+            } else {
+                bloodshot.ui_draw.draw_stage(app, mut v, area_w, area_h)
+            }
         }
+        if (has_shot) {
+            bloodshot.ui_draw.draw_edit_sidebar(app, mut v)
+        }
+        bloodshot.ui_draw.draw_recent_sidebar(app, mut v)
     }
 }
 
 // ── settings page ────────────────────────────────────────────────────────────
-
-fn mode_hint(m: bloodshot.model.CaptureMode) -> str {
-    match m {
-        .Region => "Drag on screen to pick a region. BloodShot remembers the last selection — press Enter or click inside it to capture the same area again."
-        .FullScreen => "Takes the whole virtual desktop immediately. Region captures still update the remembered selection."
-        .RepeatLast => "Re-captures your last region immediately. If no selection is remembered yet, BloodShot falls back to drag-to-select."
-    }
-}
 
 fn format_hint(f: bloodshot.model.ImageFormat, quality: u64) -> str {
     match f {
@@ -850,7 +1184,7 @@ fn capture_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>)
             v.on_click(bloodshot.ui_app.Msg.HotkeyStart)
             ico(mut v, "i", app.icons.key, 22.0)
             v.col("hkt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                v.text("v", if (rec) { "Press keys…" } else { app.cfg.hotkey }, v.style(ui.Style { color: .Some(if (rec) { c_accent2() } else { c_text() }), font: fpt(17.0) }))
+                v.text("v", if (rec) { "Press keys…" } else { app.config.hotkey }, v.style(ui.Style { color: .Some(if (rec) { c_accent2() } else { c_text() }), font: fpt(17.0) }))
                 v.text("h", if (rec) { "Ctrl / Alt / Shift / Super + a key. Esc cancels." } else { "Click, then press a new shortcut to reassign it." }, v.style(ui.Style { color: .Some(if (rec) { c_accent2() } else { c_muted() }), font: fpt(10.4) }))
             }
             v.text("chg", if (rec) { "Recording" } else { "Change" }, v.style(ui.Style { color: .Some(c_accent2()), font: fpt(11.0) }))
@@ -875,11 +1209,12 @@ fn capture_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>)
         v.spacer("gap-hk", .Fill, .Fixed { pt: 2.0 })
         label_caps(mut v, "mode-label", "WHEN THE HOTKEY IS PRESSED")
         let mode_labels: [str; 3] = ["Select region", "Full screen", "Repeat last"]
-        ui.kit.segments(mut v, "capture-mode", mode_labels, app.cfg.mode.ix(), 430.0, .Dark, { ix => bloodshot.ui_app.Msg.ModePick(ix) })
-        v.text_box("mode-hint", bloodshot.ui_draw.mode_hint(app.cfg.mode), .Fill, .Hug, v.style(ui.Style { color: .Some(c_muted()), font: fpt(11.2) }))
-        let last = app.cfg.last_selection
+        ui.kit.segments(mut v, "capture-mode", mode_labels, app.config.mode.ix(), 430.0, .Dark, { ix => bloodshot.ui_app.Msg.ModePick(ix) })
+        v.spacer("gap-autohide", .Fill, .Fixed { pt: 2.0 })
+        ui.kit.switch(mut v, "auto-hide-capture", "Hide BloodShot while taking a screenshot", app.config.auto_hide_on_capture, bloodshot.ui_app.Msg.AutoHideToggle(!app.config.auto_hide_on_capture), .Dark)
+        let last = app.config.last_selection
         let valid = last.valid()
-        let sel_label = if (valid) { "${last.w} × ${last.h} at (${last.x}, ${last.y})" } else { "None yet — take a region capture to remember one" }
+        let sel_label = if (valid) { "${last.w} × ${last.h} at (${last.x}, ${last.y})" } else { "None yet - take a region capture to remember one" }
         soft_row(mut v, "last-sel", 10.0) { mut v =>
             ico(mut v, "i", app.icons.crop, 17.0)
             v.col("lst", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
@@ -892,32 +1227,27 @@ fn capture_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>)
 }
 
 fn saving_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
-    let fmt_ix = app.cfg.format.ix()
-    let is_jpeg = app.cfg.format is bloodshot.model.ImageFormat.Jpeg
-    let dir_hint = if (app.cfg.save_dir.is_empty()) {
-        "Default folder: ~/Pictures/BloodShot — created automatically. Every capture is saved before the viewer opens."
-    } else {
-        "Saving to ${app.resolved_save} — created automatically. Every capture is saved before the viewer opens."
-    }
+    let fmt_ix = app.config.format.ix()
+    let is_jpeg = app.config.format is bloodshot.model.ImageFormat.Jpeg
     card(mut v, "saving-card", 10.0) { mut v =>
         heading(mut v, "sh", app.icons.folder, "Saving")
         label_caps(mut v, "dir-label", "SCREENSHOT FOLDER")
         v.row("dir-row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            v.field("save-dir", "~/Pictures/BloodShot", app.cfg.save_dir, field_spec(mut v), { move s => bloodshot.ui_app.Msg.SaveDirInput(s) })
-            action_button(mut v, "dir-default", "Use default", ui.ImageId.none(), 2u64, app.cfg.save_dir.is_empty(), bloodshot.ui_app.Msg.SaveDirReset)
+            v.field("save-dir", "~/Pictures/BloodShot", app.config.save_dir, field_spec(mut v), { move s => bloodshot.ui_app.Msg.SaveDirInput(s) })
+            action_button(mut v, "dir-default", "Use default", ui.ImageId.none(), 2u64, app.config.save_dir.is_empty(), bloodshot.ui_app.Msg.SaveDirReset)
         }
-        hint(mut v, "dir-hint", dir_hint)
         v.spacer("gap-fmt", .Fill, .Fixed { pt: 2.0 })
         label_caps(mut v, "fmt-label", "IMAGE FORMAT")
         let fmt_labels: [str; 3] = ["PNG", "JPEG", "WebP"]
         ui.kit.segments(mut v, "format", fmt_labels, fmt_ix, 340.0, .Dark, { ix => bloodshot.ui_app.Msg.FormatPick(ix) })
-        v.text_box("fmt-hint", bloodshot.ui_draw.format_hint(app.cfg.format, app.cfg.quality), .Fill, .Hug, v.style(ui.Style { color: .Some(c_muted()), font: fpt(11.2) }))
         v.row("q-row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
             v.text("k", "JPEG quality", v.style(ui.Style { color: .Some(if (is_jpeg) { c_muted() } else { c_faint() }), font: fpt(11.0) }))
-            v.text("v", "${app.cfg.quality} / 100", v.style(ui.Style { color: .Some(if (is_jpeg) { c_accent2() } else { c_faint() }), font: fpt(11.0) }))
+            v.text("v", "${app.config.quality} / 100", v.style(ui.Style { color: .Some(if (is_jpeg) { c_accent2() } else { c_faint() }), font: fpt(11.0) }))
         }
-        ui.kit.slider(mut v, "quality", "JPEG quality", app.cfg.quality.to_f32(), ui.kit.SliderSpec { min: 1.0, max: 100.0, step: 1.0, width: 340.0, disabled: !is_jpeg }, .Dark, { x => bloodshot.ui_app.Msg.Quality(x) })
-        v.text("q-hint", "Quality applies to JPEG. PNG and WebP are lossless.", v.style(ui.Style { color: .Some(c_faint()), font: fpt(10.4) }))
+        ui.kit.slider(mut v, "quality", "JPEG quality", app.config.quality.to_f32(), ui.kit.SliderSpec { min: 1.0, max: 100.0, step: 1.0, width: 340.0, disabled: !is_jpeg }, .Dark, { x => bloodshot.ui_app.Msg.Quality(x) })
+        v.text_box("fmt-hint", bloodshot.ui_draw.format_hint(app.config.format, app.config.quality), .Fill, .Hug, v.style(ui.Style { color: .Some(c_muted()), font: fpt(11.2) }))
+        v.spacer("gap-clip", .Fill, .Fixed { pt: 2.0 })
+        ui.kit.switch(mut v, "copy-clipboard", "Copy screenshots to clipboard", app.config.copy_clipboard, bloodshot.ui_app.Msg.ClipboardToggle(!app.config.copy_clipboard), .Dark)
     }
 }
 
@@ -925,16 +1255,11 @@ fn startup_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>)
     card(mut v, "startup-card", 10.0) { mut v =>
         heading(mut v, "suh", app.icons.power, "Startup & tray")
         ui.kit.switch(mut v, "autostart", "Start automatically at login", app.autostart, bloodshot.ui_app.Msg.AutostartToggle(!app.autostart), .Dark)
-        hint(mut v, "auto-hint", "Starts hidden in the system tray. Left-click the tray icon to open this viewer; right-click for capture actions. Creates ~/.config/autostart/bloodshot.desktop.")
         v.spacer("gap-tray", .Fill, .Fixed { pt: 2.0 })
         label_caps(mut v, "tray-label", "TRAY & WINDOW")
         v.row("tray-actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
             action_button(mut v, "open-folder", "Open screenshots folder", app.icons.folder_open, 1u64, false, bloodshot.ui_app.Msg.OpenFolder)
             action_button(mut v, "open-last", "Open last screenshot", app.icons.image, 1u64, false, bloodshot.ui_app.Msg.OpenLast)
-        }
-        v.row("tray-actions2", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            action_button(mut v, "hide-tray", "Hide to tray", app.icons.x, 2u64, false, bloodshot.ui_app.Msg.HideWindow)
-            action_button(mut v, "quit", "Quit BloodShot", app.icons.power, 3u64, false, bloodshot.ui_app.Msg.Quit)
         }
     }
 }
@@ -958,6 +1283,17 @@ pub fn draw_app(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>)
         v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.Save)
         v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.Undo)
         v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, bloodshot.ui_app.Msg.Redo)
+        v.key(ui.KeyIn.Char { ch: '=' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.ZoomIn)
+        v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.ZoomIn)
+        v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods { cmd: true, shift: true }, bloodshot.ui_app.Msg.ZoomIn)
+        v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.ZoomOut)
+        v.key(ui.KeyIn.Char { ch: '0' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.ZoomReset)
+        if (app.page is bloodshot.ui_app.Page.Viewer) {
+            v.key(ui.KeyIn.Down, ui.Mods {}, bloodshot.ui_app.Msg.ViewerStep(1i64))
+            v.key(ui.KeyIn.Right, ui.Mods {}, bloodshot.ui_app.Msg.ViewerStep(1i64))
+            v.key(ui.KeyIn.Up, ui.Mods {}, bloodshot.ui_app.Msg.ViewerStep(-1i64))
+            v.key(ui.KeyIn.Left, ui.Mods {}, bloodshot.ui_app.Msg.ViewerStep(-1i64))
+        }
         if (app.editing_text) {
             v.key(ui.KeyIn.Enter, ui.Mods {}, bloodshot.ui_app.Msg.TextCommit)
             v.key(ui.KeyIn.Escape, ui.Mods {}, bloodshot.ui_app.Msg.TextCancel)
@@ -969,11 +1305,13 @@ pub fn draw_app(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>)
             bloodshot.ui_draw.draw_sidebar(app, mut v)
             v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
                 bloodshot.ui_draw.draw_topbar(app, mut v)
-                bloodshot.ui_draw.draw_notice(app, mut v)
                 if (app.page is bloodshot.ui_app.Page.Settings) {
+                    bloodshot.ui_draw.draw_notice(app, mut v)
                     bloodshot.ui_draw.draw_settings(app, mut v)
-                } else {
+                } else if (app.page is bloodshot.ui_app.Page.Edit) {
                     bloodshot.ui_draw.draw_viewer(app, mut v)
+                } else {
+                    bloodshot.ui_draw.draw_view_only(app, mut v)
                 }
             }
         }

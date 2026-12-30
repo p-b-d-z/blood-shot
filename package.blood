@@ -11,7 +11,7 @@ Package {
             c_sources: ["host/shot_host.c"]
             include_dirs: ["host"]
             c_flags: ["-std=c23"]
-            libs: ["xcb", "dbus-1", "cairo", "fontconfig", "pthread"]
+            libs: ["xcb", "xcb-randr", "dbus-1", "cairo", "fontconfig", "pthread"]
             ld_flags: ["-pthread"]
         }
     } }

@@ -58,7 +58,7 @@ pub fn parse_raw(bytes: [u8]) -> Option<bloodshot.model.RawImage> {
 }
 
 pub fn read_raw(path: str) -> Option<bloodshot.model.RawImage> needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read(path) catch { _ => return .None }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
     bloodshot.capture.parse_raw(bytes)
 }
 
@@ -73,7 +73,7 @@ pub fn encode_raw(img: bloodshot.model.RawImage) -> Vec<u8> {
 
 pub fn write_raw(path: str, img: bloodshot.model.RawImage) -> bool needs { std.sys.Fs } {
     let bytes = bloodshot.capture.encode_raw(img)
-    std.sys.Fs.write_atomic(path, bytes) catch { _ => return false }
+    std.sys.Fs.write_atomic(path, bytes) catch { std.sys.IoError { .. } => return false }
     true
 }
 
@@ -94,7 +94,11 @@ pub fn encode_image(img: bloodshot.model.RawImage, format: bloodshot.model.Image
                 .Some(image.webp_encode(pic)?)
             }
         }
-    } catch { _ => .None }
+    } catch {
+        image.Error.Malformed => .None
+        image.Error.Unsupported => .None
+        image.Error.PixelLimit { .. } => .None
+    }
     encoded
 }
 
@@ -102,14 +106,14 @@ pub fn write_image_to(path: str, img: bloodshot.model.RawImage, format: bloodsho
     let .Some(bytes) = bloodshot.capture.encode_image(img, format, quality) else {
         return bloodshot.capture.SaveResult { ok: false, path: "", bytes: 0u64, error: "Could not encode image" }
     }
-    std.sys.Fs.write_atomic(path, bytes) catch { _ => return bloodshot.capture.SaveResult { ok: false, path: "", bytes: 0u64, error: "Could not write screenshot file" } }
+    std.sys.Fs.write_atomic(path, bytes) catch { std.sys.IoError { .. } => return bloodshot.capture.SaveResult { ok: false, path: "", bytes: 0u64, error: "Could not write screenshot file" } }
     bloodshot.capture.SaveResult { ok: true, path: path.clone(), bytes: bytes.len(), error: "" }
 }
 
 /// Save a new screenshot into `save_dir_raw` (or `~/Pictures/BloodShot`), choosing a unique name.
 pub fn save_new(save_dir_raw: str, format: bloodshot.model.ImageFormat, quality: u64, img: bloodshot.model.RawImage, suffix: str) -> bloodshot.capture.SaveResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let dir = bloodshot.util.resolve_save_dir(save_dir_raw)
-    std.sys.Fs.make_dir_all(dir) catch { _ => return bloodshot.capture.SaveResult { ok: false, path: "", bytes: 0u64, error: "Could not create screenshot folder" } }
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return bloodshot.capture.SaveResult { ok: false, path: "", bytes: 0u64, error: "Could not create screenshot folder" } }
     let stamp = bloodshot.util.file_timestamp()
     let ext = bloodshot.model.ImageFormat.ext(format)
     let stem = if (suffix.is_empty()) { "BloodShot_$stamp" } else { "BloodShot_${stamp}_$suffix" }
@@ -118,7 +122,7 @@ pub fn save_new(save_dir_raw: str, format: bloodshot.model.ImageFormat, quality:
     let n = 2u64
     let final_path = path.clone()
     loop {
-        let exists = std.sys.Fs.exists(final_path) catch { _ => false }
+        let exists = std.sys.Fs.exists(final_path) catch { std.sys.IoError { .. } => false }
         if (!exists) {
             break
         }
@@ -130,14 +134,65 @@ pub fn save_new(save_dir_raw: str, format: bloodshot.model.ImageFormat, quality:
 }
 
 pub fn load_file(path: str) -> Option<bloodshot.model.RawImage> needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read(path) catch { _ => return .None }
-    let decoded = image.decode(bytes, image.Caps.default()) catch { _ => return .None }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    let decoded = image.decode(bytes, image.Caps.default()) catch {
+        image.Error.Malformed => return .None
+        image.Error.Unsupported => return .None
+        image.Error.PixelLimit { .. } => return .None
+    }
     .Some(bloodshot.model.RawImage { w: decoded.w.to_u64(), h: decoded.h.to_u64(), pixels: decoded.pixels })
+}
+
+/// Fits `w` by `h` inside `max_w` by `max_h` without upscaling, preserving aspect ratio.
+pub fn thumb_dims(w: u64, h: u64, max_w: u64, max_h: u64) -> (u64, u64) {
+    if (w == 0u64 || h == 0u64 || max_w == 0u64 || max_h == 0u64) {
+        return (0u64, 0u64)
+    }
+    let sx = max_w.to_f64() / w.to_f64()
+    let sy = max_h.to_f64() / h.to_f64()
+    let raw = if (sx < sy) { sx } else { sy }
+    let s = if (raw > 1.0) { 1.0 } else { raw }
+    let tw = std.f64.round(w.to_f64() * s).to_u64()
+    let th = std.f64.round(h.to_f64() * s).to_u64()
+    let cw = if (tw < 1u64) { 1u64 } else if (tw > max_w) { max_w } else { tw }
+    let ch = if (th < 1u64) { 1u64 } else if (th > max_h) { max_h } else { th }
+    (cw, ch)
+}
+
+/// Decodes an image file and downscales it into a small RGBA thumbnail for the recent list.
+pub fn load_thumbnail(path: str, max_w: u64, max_h: u64) -> Option<bloodshot.model.RawImage> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    let decoded = image.decode(bytes, image.Caps.default()) catch {
+        image.Error.Malformed => return .None
+        image.Error.Unsupported => return .None
+        image.Error.PixelLimit { .. } => return .None
+    }
+    let (tw, th) = bloodshot.capture.thumb_dims(decoded.w.to_u64(), decoded.h.to_u64(), max_w, max_h)
+    if (tw == 0u64 || th == 0u64) {
+        return .None
+    }
+    if (tw == decoded.w.to_u64() && th == decoded.h.to_u64()) {
+        return .Some(bloodshot.model.RawImage { w: tw, h: th, pixels: decoded.pixels })
+    }
+    let small = image.resize(decoded, tw.to_u32(), th.to_u32()) catch {
+        image.Error.Malformed => return .None
+        image.Error.Unsupported => return .None
+        image.Error.PixelLimit { .. } => return .None
+    }
+    .Some(bloodshot.model.RawImage { w: small.w.to_u64(), h: small.h.to_u64(), pixels: small.pixels })
+}
+
+/// Copy a screenshot to the X11 clipboard as PNG.
+pub fn copy_to_clipboard(img: bloodshot.model.RawImage) -> bool needs { bloodshot.Host } {
+    let .Some(png) = bloodshot.capture.encode_image(img, bloodshot.model.ImageFormat.Png, 100u64) else {
+        return false
+    }
+    bloodshot.Host.clipboard_set(png) == 1u64
 }
 
 /// Flatten `ops` onto `base` through the host's Cairo renderer.
 pub fn compose_markup(runtime_dir: str, font_path: str, base: bloodshot.model.RawImage, ops: [bloodshot.markup.Op]) -> Option<bloodshot.model.RawImage> needs { std.sys.Fs, bloodshot.Host } {
-    std.sys.Fs.make_dir_all(runtime_dir) catch { _ => return .None }
+    std.sys.Fs.make_dir_all(runtime_dir) catch { std.sys.IoError { .. } => return .None }
     let base_path = bloodshot.capture.base_raw_path(runtime_dir)
     let out_path = bloodshot.capture.out_raw_path(runtime_dir)
     let script_file = bloodshot.capture.script_path(runtime_dir)
@@ -145,18 +200,10 @@ pub fn compose_markup(runtime_dir: str, font_path: str, base: bloodshot.model.Ra
         return .None
     }
     let script = bloodshot.markup.encode_script(ops)
-    std.sys.Fs.write_atomic(script_file, std.bytes.of_str(script)) catch { _ => return .None }
+    std.sys.Fs.write_atomic(script_file, std.bytes.of_str(script)) catch { std.sys.IoError { .. } => return .None }
     let ok = bloodshot.Host.render_markup(base_path, out_path, script_file, font_path)
     if (ok != 1u64) {
         return .None
     }
     bloodshot.capture.read_raw(out_path)
-}
-
-/// Bump a path's filename with a new suffix before the extension.
-pub fn replace_basename(path: str, suffix: str) -> str {
-    let dir = std.path.parent(path) catch { _ => "." }
-    let base = bloodshot.util.basename(path)
-    let out = "${dir}/${base}_${suffix}"
-    out
 }

@@ -4,7 +4,6 @@ namespace bloodshot.util
 pub const APP_NAME: str = "bloodshot"
 pub const APP_VERSION: str = "0.1.0"
 pub const DEFAULT_HOTKEY: str = "Ctrl+Alt+S"
-pub const POLL_MS: u64 = 0u64
 
 pub fn home_dir() -> str needs { std.sys.Env } {
     std.sys.Env.var("HOME") ?? "/"
@@ -93,7 +92,7 @@ pub fn format_bytes(n: u64) -> str {
 /// Filesystem-safe local timestamp: `YYYY-MM-DD_HH-MM-SS`.
 pub fn file_timestamp() -> str needs { std.sys.Clock } {
     let ts = std.time.Timestamp { ns: std.time.wall_ns() }
-    let dt = std.time.local(ts) catch { _ => std.time.utc(ts) }
+    let dt = std.time.local(ts) catch { std.sys.IoError { .. } => std.time.utc(ts) }
     std.time.format_civil(dt, "%Y-%m-%d_%H-%M-%S")
 }
 

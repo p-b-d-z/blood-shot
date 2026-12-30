@@ -27,4 +27,7 @@ mkdir -p dist
 "$BLOOD" test
 "$BLOOD" build bloodshot.main -o dist/bloodshot
 chmod +x dist/bloodshot
+# Best-effort desktop integration for the freshly built executable (icon theme, launcher, GVfs icon).
+chmod +x scripts/install-desktop.sh
+"$PWD/scripts/install-desktop.sh" "$PWD/dist/bloodshot"
 echo "built dist/bloodshot"

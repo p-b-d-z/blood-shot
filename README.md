@@ -1,47 +1,64 @@
 # BloodShot
 
+[![Written in Blood](https://shieldcn.dev/badge/written%20in-Blood-DC1F3A.svg?logo=blood&logoColor=fff&variant=branded)](https://blood-lang.org)
+
 A tray-resident Linux screenshot tool with a built-in markup viewer, written in
 [Blood](https://github.com/anomalyco/blood) 0.0.28. BloodShot takes the pain out of
 desktop screenshots: one configurable global hotkey, selection memory, automatic
 saving before the viewer opens, and fast markup with lines, arrows, shapes,
-highlighter, and text — themed in Blood's dark palette with
+highlighter, and text - themed in Blood's dark palette with
 [Blood Icons](https://bloodcode.dev/icons/) and [Blood Mono](https://bloodcode.dev/mono/).
 
 ![BloodShot viewer with markup](screenshots/viewer.png)
 
 ## Features
 
-- **Lives in the system tray** — a StatusNotifierItem icon with a
+- **Lives in the system tray** - a StatusNotifierItem icon with a
   `com.canonical.dbusmenu` menu. Start hidden at login with `--tray` (the installer
   adds an XDG autostart entry) and left-click the tray icon to open the viewer.
-- **Configurable global hotkey** — click the hotkey card in Settings, press the new
+- **Configurable global hotkey** - click the hotkey card in Settings, press the new
   shortcut, and it is re-registered immediately; no restart or config editing. Default:
-  `Ctrl+Alt+S`. Supports Ctrl / Alt / Shift / Super with letters, digits, F1–F12 and
+  `Ctrl+Alt+S`. Supports Ctrl / Alt / Shift / Super with letters, digits, F1-F12 and
   named keys. Works with Caps Lock / Num Lock on.
 - **Three capture modes** for the hotkey:
-  - **Select region** — frozen-screen overlay, drag a rectangle (or click inside the
-    remembered selection / press Enter to reuse it).
-  - **Full screen** — instant whole desktop capture.
-  - **Repeat last** — re-capture the remembered region with no overlay; falls back to
+  - **Select region** - frozen-screen overlay, drag a rectangle to create or drag
+    inside it to move; drag any corner handle to resize. Click the on-screen
+    **Capture** button or press `Enter` to capture the selection.
+  - **Full screen** - instant whole desktop capture.
+  - **Repeat last** - re-capture the remembered region with no overlay; falls back to
     drag-to-select if nothing is remembered.
-- **Selection memory** — the last rectangle is persisted in `config.json` and shown as
+- **Selection memory** - the last rectangle is persisted in `config.json` and shown as
   the default selection on the next region capture. Forget it from Settings at any time.
-- **Always saved to disk** — every capture is encoded and written atomically to the
+- **Always saved to disk** - every capture is encoded and written atomically to the
   screenshots folder *before* the viewer opens. Default folder:
   `~/Pictures/BloodShot` (configurable, `~` expands). Closing or hiding the viewer
   auto-saves unsaved markup edits as well.
-- **Configurable media type and quality** — PNG (lossless), JPEG (quality 1–100,
+- **Clipboard copy on by default** - every capture is also placed on the X11
+  clipboard as a PNG image, ready to paste. Toggle *Copy screenshots to clipboard*
+  off in Settings to disable it.
+- **Configurable media type and quality** - PNG (lossless), JPEG (quality 1-100,
   baseline 4:4:4) and WebP (lossless). Quality applies to JPEG.
-- **Markup viewer** with Google-Photos-style tools:
+- **Viewer and Edit tabs with recent captures** - opens the newest screenshot in the
+  save folder on startup, shows the same recent-captures sidebar in both the Viewer and
+  Edit tabs (newest first, with thumbnail previews and a refresh button), and keeps
+  markup tools in the Edit tab. Both right-hand sidebars collapse to a slim rail with
+  their toggle buttons pinned in place, and
+  Recent screenshots auto-collapses whenever a picture is open so the canvas gets the
+  space; it opens by default when there is no picture to load.
+- **Viewer navigation** - in the Viewer tab, scroll down, `Down` or `Right` moves forward
+  through the recent screenshots, while scroll up, `Up` or `Left` moves back.
+- **Edit tab** with Google-Photos-style markup tools and zoom controls (buttons,
+  `Ctrl++`, `Ctrl+-`, `Ctrl+0` to fit, `Ctrl+wheel` to zoom, wheel or middle-drag to pan
+  when zoomed):
   - Pen (freehand), Line, Arrow, Rectangle, Ellipse, Marker (translucent highlighter),
     Text.
-  - 8-color palette for strokes and text separately, stroke-width slider (1–30 px),
-    text size slider (12–120 px), four text fonts (Blood Mono, Sans, Serif, Mono).
+  - 8-color palette for strokes and text separately, stroke-width slider (1-30 px),
+    text size slider (12-120 px), four text fonts (Blood Mono, Sans, Serif, Mono).
   - Live text preview on the image, Undo/Redo (60-step history), Clear, Save,
     Save copy (`_edited` suffix), Open folder, Hide to tray.
   - `Ctrl+S` save, `Ctrl+Z` undo, `Ctrl+Shift+Z` redo; `Enter` places text, `Esc`
     cancels text or hotkey recording.
-- **Blood theming** — dark charcoal surfaces, blood-red accent, Blood Mono for all UI
+- **Blood theming** - dark charcoal surfaces, blood-red accent, Blood Mono for all UI
   text, 38 rasterized Blood Icons in the sidebar, tool grid and settings, and a custom
   `scan-eye` hicolor icon theme (app, window and tray icons).
 
@@ -86,6 +103,24 @@ prepared Clang/sysroot and wgpu-native under `/tmp/opencode` and
 `~/.local/opt/wgpu-29`; on a normal machine it falls back to `clang` from `PATH`.
 Set `BLOOD_CC=/path/to/wrapper-or-clang` to override.
 
+Checks, tests and lint:
+
+```sh
+./scripts/verify.sh             # anti-slop lint + lint-rule tests + check + test + build
+npm run blood:lint              # blood lint --dead for bloodshot + repository anti-slop rules
+npm run lint                    # alias for blood:lint
+npm run test:lint-rules         # linter unit tests
+npm run blood:check             # bash scripts/blood.sh check
+npm run blood:test              # bash scripts/blood.sh test
+npm run check                   # lint + lint-rule tests + check + test + build
+```
+
+`blood-lint.json` enables the built-in Blood lexicon rules. `tools/blood-lint/` runs
+`blood lint --dead --json bloodshot` and source-level anti-slop checks over owned files
+(no typographic dashes, vague `shape`/`slop` symbols, debug printing in product code, or
+unexplained `@overflow(wrap)`). Build outputs under `dist/`, local caches, and
+dependencies are excluded from the source rules.
+
 ## Usage
 
 ```sh
@@ -99,7 +134,7 @@ bloodshot --repeat    # re-capture the last remembered region
 
 Tray menu:
 
-1. **Take screenshot** — current hotkey mode
+1. **Take screenshot** - current hotkey mode
 2. **Capture full screen**
 3. **Repeat last selection**
 4. **Open last screenshot**
@@ -129,8 +164,10 @@ After a region capture the rectangle `(x, y, w, h)` is stored with the rest of t
 settings. The next region overlay starts with that rectangle bright and the rest of
 the screen dimmed:
 
-- drag anywhere → capture a new region and remember it
-- `Enter`, or click inside the remembered rectangle → capture it again
+- drag outside the selection → draw a new region
+- drag inside the selection → move it without changing its size
+- drag any corner handle → resize the selection from that corner
+- click **Capture** or press `Enter` → capture the current selection
 - `Esc` or right-click → cancel (the viewer is restored if it was open)
 
 Repeat-last mode skips the overlay and captures the remembered rectangle immediately.
@@ -148,6 +185,8 @@ Changes in the Settings page are saved automatically.
   "save_dir": "",
   "format": "Png",
   "quality": 90,
+  "copy_clipboard": true,
+  "auto_hide_on_capture": false,
   "last_selection": { "x": 0, "y": 0, "w": 0, "h": 0 },
   "last_path": ""
 }
@@ -156,7 +195,10 @@ Changes in the Settings page are saved automatically.
 - `mode`: `Region`, `FullScreen`, or `RepeatLast`
 - `save_dir`: empty means `~/Pictures/BloodShot`; `~/…` paths are expanded
 - `format`: `Png`, `Jpeg`, or `Webp`
-- `quality`: 1–100 for JPEG; PNG and WebP are lossless
+- `quality`: 1-100 for JPEG; PNG and WebP are lossless
+- `copy_clipboard`: copy every capture to the X11 clipboard as PNG (default `true`)
+- `auto_hide_on_capture`: hide BloodShot's window before grabbing the screen
+  (default `false`, so an open window stays visible in the capture)
 - `last_path`: last saved screenshot, used by *Open last screenshot*
 
 Environment overrides useful for tests and portable installs:
@@ -177,26 +219,36 @@ scratch), `BLOODSHOT_FONT` (Blood Mono TTF path). The app copies a bundled
 - **Pure Blood logic** (`model.blood`, `config.blood`, `markup.blood`, `capture.blood`,
   `util.blood`): JSON config, BSRAW1 raw-capture container, PNG/JPEG/WebP encoding via
   Blood's `image` package, and the annotation export script.
+- **Lint and verification** (`blood-lint.json`, `tools/blood-lint/`, `tests/anti-slop.test.mjs`,
+  `scripts/verify.sh`, `package.json`): Blood dead-code/lexicon lint plus repository anti-slop
+  rules and their tests, wired into `npm run check` and `./scripts/verify.sh`.
 - **Linux host layer** (`host/shot_host.c`, linked as the app's own FFI):
   - StatusNotifierItem + dbusmenu tray service (pixel icons generated from
     `assets/bloodshot.svg` by `tools/gen_icons.py` into `host/shot_host_icon.h`)
   - X11 global hotkey thread (`XGrabKey`, lock-modifier combinations, live re-grab)
-  - X11 screen grab and frozen-screen selection overlay (XCB pixmaps, crosshair
-    cursor, selection-memory highlight, size label, Enter/Esc/right-click handling)
+  - X11 screen grab and frozen-screen selection overlay (XCB pixmaps, row-banded
+    PutImage uploads below the X server request limit on 4K and multi-monitor
+    desktops, double-buffered incremental repaints coalesced to 60 fps,
+    monitor-aware hint bar, crosshair cursor, selection-memory highlight,
+    corner resize handles, move-drag, on-screen Capture button, size label,
+    Enter/Esc/right-click handling)
+  - X11 CLIPBOARD owner thread serving captured PNGs (`image/png`, `TARGETS`,
+    and `INCR` transfers for large images)
   - Cairo markup renderer that flattens the annotation script onto the original RGBA
     pixels; Blood then encodes and writes the result
   - XDG autostart file management, `xdg-open` folder helper, window activation/raise
   - single-instance `flock` lock + Unix datagram action forwarding
   - image upload/visibility bridges into the linked `ui` host ABI
 - **Tests** (`markup_tests.blood`, `model_tests.blood`, `capture_tests.blood`):
-  13 tests covering config round-trips, sanitization, path helpers, hotkey formatting,
-  annotation scripts, raw capture parsing, and PNG/JPEG/WebP encoding.
+  13 Blood tests covering config round-trips, sanitization, path helpers, hotkey formatting,
+  annotation scripts, raw capture parsing, and PNG/JPEG/WebP encoding. `tests/anti-slop.test.mjs`
+  unit-tests the repository lint rules.
 
 ### Why a C host layer?
 
 Blood's `pkg/ui` covers windows, controls, layout, canvas strokes, text and images.
-Desktop-specific pieces that are not part of the toolkit — SNI tray icons, X11 global
-grab, frozen-screen overlays, Cairo flattening for export, autostart files — live in
+Desktop-specific pieces that are not part of the toolkit - SNI tray icons, X11 global
+grab, frozen-screen overlays, Cairo flattening for export, autostart files - live in
 `host/shot_host.c`, keeping the vendored `ui` package untouched.
 
 ## Testing in Xephyr
@@ -220,6 +272,10 @@ XTEST mouse/keyboard events and D-Bus calls to the tray service:
 - single-instance lock and action forwarding (second launch exits 0), `_NET_WM_ICON`
   from the generated `scan-eye` pixmaps
 - autostart file creation/removal and "Use default" folder reset
+- large-root overlays that exceed one X11 PutImage request (3840x2160 under
+  Xephyr; 5120x1440 dual-monitor X11 desktop mapping and Escape cancel)
+- incremental selection drag repainting (old selection/label erased cleanly, no
+  full-screen CopyArea per motion event)
 
 ```sh
 Xephyr :8 -screen 1400x900 -ac -noreset &
