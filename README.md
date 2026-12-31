@@ -97,18 +97,36 @@ The flattened image saved by the markup engine:
 
 Requirements (Linux x86-64 tested):
 
-- Blood 0.0.28+: `curl -fsSL https://blood-lang.org/install.sh | sh` then
+- Blood 0.0.28 (the version pinned by `package.lock` and tested by the lint and
+  verification scripts) and a `blood` command on `PATH` or `BLOOD`:
+  `curl -fsSL https://blood-lang.org/install.sh | sh` then
   `export PATH="$HOME/.blood/bin:$PATH"`
 - Clang 19 or newer for the native UI package (`pkg/ui`)
-- `wgpu-native` v29 headers and library (for example in
-  `~/.local/opt/wgpu-29/{include,lib}` or `/usr/local`)
-- Development packages for Blood's native UI: Wayland, XCB, xkbcommon, FreeType,
-  HarfBuzz, Fontconfig
-- Development headers for this app's host layer: XCB, Cairo, Fontconfig
-  (`libxcb1-dev libcairo2-dev libfontconfig1-dev`); libdbus-1 is linked for the tray
-  (the app ships a minimal ABI header, so `libdbus-1-dev` is optional)
-- A Vulkan driver (Mesa lavapipe works for software rendering / Xephyr tests)
+- `wgpu-native` v29 headers and library: `include/webgpu/webgpu.h`,
+  `include/webgpu/wgpu.h`, and `lib/libwgpu_native.so`. `pkg/ui` searches
+  `/usr/local/{include,lib}` by default. If you install it elsewhere, use a
+  `BLOOD_CC` wrapper (see below).
+- Development packages for Blood's native UI and this app's host layer: Wayland,
+  XCB (`xcb` and `xcb-randr`), xkbcommon, FreeType, HarfBuzz, Fontconfig, Cairo,
+  and libdbus-1. On Debian / Ubuntu:
+  `sudo apt-get install clang libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libcairo2-dev libdbus-1-dev`
+  (`libdbus-1-dev` supplies the `libdbus-1.so` linker symlink; the app ships its
+  own minimal ABI header, so `host/shot_dbus.h` is all the source needs)
+- A Vulkan driver (Mesa lavapipe from `mesa-vulkan-drivers` works for software
+  rendering / Xephyr tests)
+- Node.js 20 or newer with npm for the lint gate and `./scripts/verify.sh`
+  (`node --test` and ESM). There are no npm dependencies to install.
+- Optional runtime tools: `nmcli` (NetworkManager) for saving Wi-Fi QR profiles,
+  `xdg-open` from `xdg-utils`, and `gio` / `gsettings` for desktop integration
+- Optional icon regeneration: Python 3 with Pillow and ImageMagick `convert`
+  (`python3 -m pip install Pillow`, `sudo apt-get install imagemagick`), then
+  `python3 tools/gen_icons.py` to rebuild `assets/icons/hicolor` and
+  `host/shot_host_icon.h` from `assets/bloodshot.svg`
 - Optional: DejaVu / system fonts for the Sans and Mono markup fonts
+
+The first `blood pkg lock` / build fetches the dependencies pinned in
+`package.lock` (including Blood's standard packages and Blood Icons) from GitHub,
+so it needs network access.
 
 ```sh
 scripts/build.sh              # check + test + build -> dist/bloodshot
@@ -117,10 +135,32 @@ scripts/install.sh            # ~/.local/bin/bloodshot, assets, icons, launcher,
 scripts/install.sh --no-autostart
 ```
 
-`scripts/blood-clang` is a local build wrapper: in this workspace it picks up the
-prepared Clang/sysroot and wgpu-native under `/tmp/opencode` and
-`~/.local/opt/wgpu-29`; on a normal machine it falls back to `clang` from `PATH`.
-Set `BLOOD_CC=/path/to/wrapper-or-clang` to override.
+### Installing `wgpu-native` v29 outside `/usr/local`
+
+Download the Linux x86-64 `wgpu-native` v29 release from
+<https://github.com/gfx-rs/wgpu-native/releases> and unpack it so that
+`include/webgpu/webgpu.h`, `include/webgpu/wgpu.h`, and
+`lib/libwgpu_native.so` exist under a prefix (for example
+`~/.local/opt/wgpu-29`). Blood clears `CPATH` and `C_INCLUDE_PATH` while building
+native packages, so point `BLOOD_CC` at a small wrapper that adds the prefix to
+the include path, library path, and runtime search path:
+
+```sh
+cat > "$HOME/.local/bin/wgpu-cc" <<'EOF'
+#!/bin/sh
+prefix="$HOME/.local/opt/wgpu-29"
+exec clang -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" \
+  -Wl,-rpath,"$prefix/lib" "$@"
+EOF
+chmod +x "$HOME/.local/bin/wgpu-cc"
+export BLOOD_CC="$HOME/.local/bin/wgpu-cc"
+```
+
+`scripts/blood-clang` is this workspace's local build wrapper: when the prepared
+Clang/sysroot at `/tmp/opencode/sysroot` exists it uses that toolchain plus
+`~/.local/opt/wgpu-29`; otherwise it falls back to `clang` from `PATH` (so on a
+normal machine install `wgpu-native` in `/usr/local` or set `BLOOD_CC` to a
+wrapper like the one above). Set `BLOOD_CC` to override the choice explicitly.
 
 Checks, tests and lint:
 
@@ -318,10 +358,54 @@ XTEST mouse/keyboard events and D-Bus calls to the tray service:
 - incremental selection drag repainting (old selection/label erased cleanly, no
   full-screen CopyArea per motion event)
 
+### Running the Xephyr test environment
+
+Install the test tools on Debian / Ubuntu:
+
 ```sh
-Xephyr :8 -screen 1400x900 -ac -noreset &
-DISPLAY=:8 ./dist/bloodshot --settings
+sudo apt-get install xserver-xephyr xdotool dbus-x11 x11-utils \
+  xdg-utils imagemagick
 ```
+
+Start a nested X server on `:8`, then run BloodShot inside a private D-Bus
+session with an isolated `HOME`, `XDG_RUNTIME_DIR`, and `BLOODSHOT_HOME`:
+
+```sh
+rm -rf /tmp/bloodshot-test
+mkdir -p /tmp/bloodshot-test/home /tmp/bloodshot-test/run /tmp/bloodshot-test/bin
+chmod 700 /tmp/bloodshot-test/run
+
+Xephyr :8 -screen 1400x900 -ac -noreset &
+until xdpyinfo -display :8 >/dev/null 2>&1; do sleep 0.1; done
+
+dbus-run-session -- bash -c '
+  export DISPLAY=:8
+  export HOME=/tmp/bloodshot-test/home
+  export XDG_RUNTIME_DIR=/tmp/bloodshot-test/run
+  export BLOODSHOT_HOME="$HOME/.config/bloodshot"
+  export BLOODSHOT_RUNTIME_DIR="$XDG_RUNTIME_DIR/bloodshot"
+  ./dist/bloodshot --settings
+'
+```
+
+This gives the app a working X11 display, session bus, tray service, and
+config directory without touching the real desktop. Other useful checks:
+
+- Synthetic mouse and keyboard input (XTEST via `xdotool`):
+  `DISPLAY=:8 xdotool mousemove 400 300 click 1` or
+  `DISPLAY=:8 xdotool key ctrl+alt+s`. Keys go to the focused Xephyr window;
+  with no window manager, use `xdotool windowfocus` on the BloodShot window
+  first if needed.
+- Tray D-Bus calls (`org.kde.StatusNotifierItem`, `com.canonical.dbusmenu`)
+  can be made from inside the `dbus-run-session` shell with `gdbus` or
+  `dbus-send`. A mock StatusNotifierWatcher can be used to observe registration.
+- Stub external commands by prepending a directory to `PATH` (for example a
+  fake `nmcli` that logs its arguments and exits 0, or `xdg-open`) so tests do
+  not modify NetworkManager profiles or open real links.
+- Capture screenshots of the nested display with
+  `DISPLAY=:8 import -window root screenshots/viewer.png`.
+
+Kill the Xephyr process (`kill %1`) when finished.
 
 ## Limitations
 
