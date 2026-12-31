@@ -26,7 +26,11 @@ pub enum Tool {
     Ellipse
     Highlighter
     Text
+    Redact
 }
+
+pub const REDACT_BLOCK_MIN: u64 = 4u64
+pub const REDACT_BLOCK_MAX: u64 = 60u64
 
 pub fn Tool.ix(t: Tool) -> u64 {
     match t {
@@ -37,6 +41,7 @@ pub fn Tool.ix(t: Tool) -> u64 {
         .Ellipse => 4u64
         .Highlighter => 5u64
         .Text => 6u64
+        .Redact => 7u64
     }
 }
 
@@ -48,6 +53,8 @@ pub fn Tool.from_ix(ix: u64) -> Tool {
         3u64 => Tool.Rect
         4u64 => Tool.Ellipse
         5u64 => Tool.Highlighter
+        6u64 => Tool.Text
+        7u64 => Tool.Redact
         _ => Tool.Text
     }
 }
@@ -61,6 +68,7 @@ pub fn Tool.label(t: Tool) -> str {
         .Ellipse => "Ellipse"
         .Highlighter => "Marker"
         .Text => "Text"
+        .Redact => "Redact"
     }
 }
 
@@ -80,6 +88,7 @@ pub fn Tool.script_kind(t: Tool) -> u64 {
         .Ellipse => 4u64
         .Highlighter => 5u64
         .Text => 6u64
+        .Redact => 7u64
     }
 }
 
@@ -309,6 +318,18 @@ pub fn encode_script(ops: [bloodshot.markup.Op]) -> str {
             out.push("|${op.color.r}|${op.color.g}|${op.color.b}|${op.color.a}|${op.font}|")
             out.push(std.enc.hex_str(std.bytes.of_str(op.text)))
             out.push("\n")
+        } else if (op.kind is .Redact) {
+            out.push("REDACT|")
+            push_int(mut out, num_i(op.x1))
+            out.push("|")
+            push_int(mut out, num_i(op.y1))
+            out.push("|")
+            push_int(mut out, num_i(op.x2))
+            out.push("|")
+            push_int(mut out, num_i(op.y2))
+            out.push("|")
+            push_int(mut out, bloodshot.markup.redact_block_px(op.width).to_i64())
+            out.push("\n")
         } else if (op.kind is .Pen || op.kind is .Highlighter) {
             if (op.points.len() < 4u64) {
                 continue
@@ -385,11 +406,88 @@ pub fn Op.text_hit(op: bloodshot.markup.Op, x: f32, y: f32) -> bool {
     x >= op.x1 - pad_x && x <= op.x1 + w + pad_x && y >= op.y1 - pad_y && y <= op.y1 + h + pad_y
 }
 
+/// Pixel block edge in image pixels for a redact op width.
+pub fn redact_block_px(width: f32) -> u64 {
+    if (!std.f32.is_finite(width) || width < bloodshot.markup.REDACT_BLOCK_MIN.to_f32()) {
+        return bloodshot.markup.REDACT_BLOCK_MIN
+    }
+    if (width > bloodshot.markup.REDACT_BLOCK_MAX.to_f32()) {
+        return bloodshot.markup.REDACT_BLOCK_MAX
+    }
+    std.f32.round(width).to_u64()
+}
+
+fn clamp_span(v: f32, hi: u64) -> u64 {
+    if (!std.f32.is_finite(v) || v <= 0.0) {
+        return 0u64
+    }
+    if (v >= hi.to_f32()) {
+        return hi
+    }
+    v.to_u64()
+}
+
+/// Integer pixel rect `(x0, y0, x1, y1)` covered by a redact op, clamped to `w` by `h`.
+pub fn Op.redact_bounds(op: bloodshot.markup.Op, w: u64, h: u64) -> (u64, u64, u64, u64) {
+    let xa = if (op.x1 < op.x2) { op.x1 } else { op.x2 }
+    let xb = if (op.x1 < op.x2) { op.x2 } else { op.x1 }
+    let ya = if (op.y1 < op.y2) { op.y1 } else { op.y2 }
+    let yb = if (op.y1 < op.y2) { op.y2 } else { op.y1 }
+    let x0 = bloodshot.markup.clamp_span(std.f32.floor(xa), w)
+    let y0 = bloodshot.markup.clamp_span(std.f32.floor(ya), h)
+    let x1 = bloodshot.markup.clamp_span(std.f32.ceil(xb), w)
+    let y1 = bloodshot.markup.clamp_span(std.f32.ceil(yb), h)
+    (x0, y0, x1, y1)
+}
+
+/// Mean straight RGBA of `pixels` over the integer rect `[x0, x1) x [y0, y1)`.
+pub fn average_rgba(pixels: [u8], w: u64, h: u64, x0: u64, y0: u64, x1: u64, y1: u64) -> bloodshot.markup.Rgba {
+    if (w == 0u64 || h == 0u64 || x0 >= x1 || y0 >= y1 || pixels.len() < w * h * 4u64) {
+        return bloodshot.markup.Rgba {}
+    }
+    let cx1 = if (x1 > w) { w } else { x1 }
+    let cy1 = if (y1 > h) { h } else { y1 }
+    if (x0 >= cx1 || y0 >= cy1) {
+        return bloodshot.markup.Rgba {}
+    }
+    let sr = 0u64
+    let sg = 0u64
+    let sb = 0u64
+    let sa = 0u64
+    let n = 0u64
+    let y = y0
+    while (y < cy1) {
+        let x = x0
+        while (x < cx1) {
+            let at = (y * w + x) * 4u64
+            sr += pixels[at].to_u64()
+            sg += pixels[at + 1u64].to_u64()
+            sb += pixels[at + 2u64].to_u64()
+            sa += pixels[at + 3u64].to_u64()
+            n += 1u64
+            x += 1u64
+        }
+        y += 1u64
+    }
+    let half = n / 2u64
+    bloodshot.markup.Rgba {
+        r: ((sr + half) / n).to_u8()
+        g: ((sg + half) / n).to_u8()
+        b: ((sb + half) / n).to_u8()
+        a: ((sa + half) / n).to_u8()
+    }
+}
+
 /// True when an op is too small to keep after a drag gesture.
 pub fn Op.is_trivial(op: bloodshot.markup.Op) -> bool {
     match op.kind {
         .Pen | .Highlighter => op.points.len() < 4u64,
         .Text => op.text.trim().is_empty(),
+        .Redact => {
+            let w = if (op.x2 > op.x1) { op.x2 - op.x1 } else { op.x1 - op.x2 }
+            let h = if (op.y2 > op.y1) { op.y2 - op.y1 } else { op.y1 - op.y2 }
+            w < 4.0 || h < 4.0
+        }
         _ => {
             let dx = op.x2 - op.x1
             let dy = op.y2 - op.y1

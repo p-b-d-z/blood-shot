@@ -2709,6 +2709,57 @@ static bool load_app_font(const char *font_path) {
     return false;
 }
 
+static void pixelate_rect(uint8_t *dst, int stride, int w, int h, double x1, double y1, double x2, double y2, int block) {
+    if (block < 1) block = 1;
+    if (block > 512) block = 512;
+    double lx = x1 < x2 ? x1 : x2;
+    double rx = x1 < x2 ? x2 : x1;
+    double ty = y1 < y2 ? y1 : y2;
+    double by = y1 < y2 ? y2 : y1;
+    int rx0 = (int)floor(lx), ry0 = (int)floor(ty);
+    int rx1 = (int)ceil(rx), ry1 = (int)ceil(by);
+    if (rx0 < 0) rx0 = 0;
+    if (ry0 < 0) ry0 = 0;
+    if (rx1 > w) rx1 = w;
+    if (ry1 > h) ry1 = h;
+    if (rx1 <= rx0 || ry1 <= ry0) return;
+    for (int cy = ry0; cy < ry1; cy += block) {
+        int cy1 = cy + block;
+        if (cy1 > ry1) cy1 = ry1;
+        for (int cx = rx0; cx < rx1; cx += block) {
+            int cx1 = cx + block;
+            if (cx1 > rx1) cx1 = rx1;
+            uint64_t sb = 0u, sg = 0u, sr = 0u, sa = 0u, n = 0u;
+            for (int yy = cy; yy < cy1; yy++) {
+                const uint8_t *row = dst + (size_t)yy * (size_t)stride;
+                for (int xx = cx; xx < cx1; xx++) {
+                    const uint8_t *p = row + (size_t)xx * 4u;
+                    sb += p[0];
+                    sg += p[1];
+                    sr += p[2];
+                    sa += p[3];
+                    n++;
+                }
+            }
+            if (n == 0u) continue;
+            uint8_t ab = (uint8_t)((sb + n / 2u) / n);
+            uint8_t ag = (uint8_t)((sg + n / 2u) / n);
+            uint8_t ar = (uint8_t)((sr + n / 2u) / n);
+            uint8_t aa = (uint8_t)((sa + n / 2u) / n);
+            for (int yy = cy; yy < cy1; yy++) {
+                uint8_t *row = dst + (size_t)yy * (size_t)stride;
+                for (int xx = cx; xx < cx1; xx++) {
+                    uint8_t *p = row + (size_t)xx * 4u;
+                    p[0] = ab;
+                    p[1] = ag;
+                    p[2] = ar;
+                    p[3] = aa;
+                }
+            }
+        }
+    }
+}
+
 static bool render_markup_internal(const char *base_path, const char *out_path, const char *script_path, const char *font_path) {
     int w = 0, h = 0;
     uint8_t *base = read_raw_rgba(base_path, &w, &h);
@@ -2882,6 +2933,14 @@ static bool render_markup_internal(const char *base_path, const char *out_path, 
                     }
                     free(text);
                 }
+            }
+        } else if (strcmp(tag, "REDACT") == 0) {
+            char *fx1 = take_field(&cur), *fy1 = take_field(&cur), *fx2 = take_field(&cur), *fy2 = take_field(&cur), *fblock = take_field(&cur);
+            if (fx1 && fy1 && fx2 && fy2) {
+                int block = fblock ? atoi(fblock) : 12;
+                cairo_surface_flush(surf);
+                pixelate_rect(dst, stride, w, h, atof(fx1), atof(fy1), atof(fx2), atof(fy2), block);
+                cairo_surface_mark_dirty(surf);
             }
         }
         free(line);

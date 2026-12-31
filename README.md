@@ -6,7 +6,7 @@ A tray-resident Linux screenshot tool with a built-in markup viewer, written in
 [Blood](https://github.com/anomalyco/blood) 0.0.28. BloodShot takes the pain out of
 desktop screenshots: one configurable global hotkey, selection memory, automatic
 saving before the viewer opens, and fast markup with lines, arrows, shapes,
-highlighter, and text - themed in Blood's dark palette with
+highlighter, text, and pixelating redaction - themed in Blood's dark palette with
 [Blood Icons](https://bloodcode.dev/icons/) and [Blood Mono](https://bloodcode.dev/mono/).
 
 ![BloodShot viewer with markup](screenshots/viewer.png)
@@ -51,10 +51,13 @@ highlighter, and text - themed in Blood's dark palette with
   `Ctrl++`, `Ctrl+-`, `Ctrl+0` to fit, `Ctrl+wheel` to zoom, wheel or middle-drag to pan
   when zoomed):
   - Pen (freehand), Line, Arrow, Rectangle, Ellipse, Marker (translucent highlighter),
-    Text.
+    Text, Redact (pixelates a dragged rectangle to hide sensitive details).
+  - Redact block size slider (4-60 px), applied when the redaction is flattened or saved.
   - 8-color palette for strokes and text separately plus a custom-color wheel at the end
     (hue/saturation wheel, brightness bar, hex input), stroke-width slider (1-30 px),
     text size slider (12-120 px), four text fonts (Blood Mono, Sans, Serif, Mono).
+    Stroke color (including a custom color), stroke width, text size, and redact block
+    size are saved in `config.json` and restored on the next launch.
   - Shift card rotates the screenshot and its markup left 90 degrees, 180 degrees, or
     right 90 degrees; rotation joins the Undo/Redo history.
   - Live text preview on the image, Undo/Redo (60-step history), Clear, Save,
@@ -191,7 +194,12 @@ Changes in the Settings page are saved automatically.
   "copy_clipboard": true,
   "auto_hide_on_capture": false,
   "last_selection": { "x": 0, "y": 0, "w": 0, "h": 0 },
-  "last_path": ""
+  "last_path": "",
+  "stroke_color": "#E5484D",
+  "stroke_color_ix": 0,
+  "stroke_width": 6,
+  "text_size": 36,
+  "redact_block": 12
 }
 ```
 
@@ -203,6 +211,11 @@ Changes in the Settings page are saved automatically.
 - `auto_hide_on_capture`: hide BloodShot's window before grabbing the screen
   (default `false`, so an open window stays visible in the capture)
 - `last_path`: last saved screenshot, used by *Open last screenshot*
+- `stroke_color` / `stroke_color_ix`: selected stroke color as `#RRGGBB` and its palette
+  slot (`0`-`7`, or `8` for a custom color)
+- `stroke_width`: stroke width in pixels (`1`-`30`, default `6`)
+- `text_size`: text font size in pixels (`12`-`120`, default `36`)
+- `redact_block`: redaction pixel block edge in pixels (`4`-`60`, default `12`)
 
 Environment overrides useful for tests and portable installs:
 `BLOODSHOT_HOME` (config + data root), `BLOODSHOT_RUNTIME_DIR` (raw capture/export
@@ -267,8 +280,8 @@ XTEST mouse/keyboard events and D-Bus calls to the tray service:
 - full-screen mode, repeat-last mode, fallback to selection when nothing is remembered
 - PNG, JPEG (quality 47) and WebP output written to default and custom folders
 - all markup tools (pen, line, arrow, rectangle, ellipse, marker, text with font/size/
-  color changes), undo/redo, clear, save, save copy, and Cairo export matching the
-  on-screen preview
+  color changes, redact with pixelation and block size), undo/redo, clear, save, save
+  copy, and Cairo export matching the on-screen preview
 - auto-save on window close, hide-to-tray, tray Activate / Open last / Settings /
   Repeat / Quit (including Quit while hidden), StatusNotifierItem registration with a
   mock watcher

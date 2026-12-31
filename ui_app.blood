@@ -24,6 +24,7 @@ pub enum Msg {
     PickerHex(str)
     LineWidth(f32)
     TextSize(f32)
+    RedactBlock(f32)
     FontPick(u64)
     TextInput(str)
     TextInputAt(f32, f32, f32)
@@ -108,6 +109,7 @@ pub struct App {
     pub picker_color: bloodshot.markup.Rgba = bloodshot.markup.Rgba { r: 229u8, g: 72u8, b: 77u8, a: 255u8 }
     pub line_width: f32 = 6.0
     pub text_size: f32 = 36.0
+    pub redact_block: f32 = 12.0
     pub text_font: u8 = 0u8
     pub editing_text: bool = false
     pub text_input: str = ""
@@ -320,6 +322,11 @@ pub fn init_app() -> App needs { std.sys.Env, std.sys.Fs, bloodshot.Host } {
     let font = bloodshot.ui_app.ensure_font(ddir)
     let auto = bloodshot.Host.autostart_enabled() == 1u64
     let resolved = bloodshot.util.resolve_save_dir(cfg.save_dir)
+    let stroke_color = bloodshot.markup.parse_hex(cfg.stroke_color) ?? bloodshot.markup.palette_color(0u64)
+    let stroke_color_ix = cfg.stroke_color_ix
+    let stroke_width = cfg.stroke_width.to_f32()
+    let text_size = cfg.text_size.to_f32()
+    let redact_block = cfg.redact_block.to_f32()
     bloodshot.ui_app.App {
         config: cfg
         config_dir: cdir
@@ -328,6 +335,11 @@ pub fn init_app() -> App needs { std.sys.Env, std.sys.Fs, bloodshot.Host } {
         font_path: font
         autostart: auto
         resolved_save: resolved
+        line_color: stroke_color
+        line_color_ix: stroke_color_ix
+        line_width: stroke_width
+        text_size: text_size
+        redact_block: redact_block
     }
 }
 
@@ -744,7 +756,13 @@ fn apply_drag(mut app: App, phase: u64, ix: f32, iy: f32, scale: f32) {
             return
         }
         let w0 = app.line_width
-        let w = if (app.tool is bloodshot.markup.Tool.Highlighter) { w0 * 3.2 } else { w0 }
+        let w = if (app.tool is bloodshot.markup.Tool.Highlighter) {
+            w0 * 3.2
+        } else if (app.tool is bloodshot.markup.Tool.Redact) {
+            bloodshot.markup.redact_block_px(app.redact_block).to_f32()
+        } else {
+            w0
+        }
         let base = app.line_color
         let color = if (app.tool is bloodshot.markup.Tool.Highlighter) {
             bloodshot.markup.Rgba.with_alpha(base, 110u8)
@@ -928,6 +946,9 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .LineColor(ix) => {
             app.line_color_ix = ix
             app.line_color = bloodshot.markup.palette_color(ix)
+            app.config.stroke_color = app.line_color.hex()
+            app.config.stroke_color_ix = ix
+            bloodshot.ui_app.persist(app)
         }
         .TextColor(ix) => {
             app.text_color_ix = ix
@@ -945,6 +966,9 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 if (app.color_picker_target == 0u64) {
                     app.line_color = c
                     app.line_color_ix = bloodshot.markup.CUSTOM_COLOR_IX
+                    app.config.stroke_color = c.hex()
+                    app.config.stroke_color_ix = bloodshot.markup.CUSTOM_COLOR_IX
+                    bloodshot.ui_app.persist(app)
                 } else {
                     app.text_color = c
                     app.text_color_ix = bloodshot.markup.CUSTOM_COLOR_IX
@@ -980,10 +1004,22 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .LineWidth(v) => {
-            app.line_width = bloodshot.util.clamp_f32(v, 1.0, 30.0)
+            let width = bloodshot.util.clamp_f32(v, 1.0, 30.0)
+            app.line_width = width
+            app.config.stroke_width = std.f32.round(width).to_u64()
+            bloodshot.ui_app.persist(app)
         }
         .TextSize(v) => {
-            app.text_size = bloodshot.util.clamp_f32(v, 12.0, 120.0)
+            let size = bloodshot.util.clamp_f32(v, 12.0, 120.0)
+            app.text_size = size
+            app.config.text_size = std.f32.round(size).to_u64()
+            bloodshot.ui_app.persist(app)
+        }
+        .RedactBlock(v) => {
+            let block = bloodshot.util.clamp_f32(v, bloodshot.markup.REDACT_BLOCK_MIN.to_f32(), bloodshot.markup.REDACT_BLOCK_MAX.to_f32())
+            app.redact_block = block
+            app.config.redact_block = std.f32.round(block).to_u64()
+            bloodshot.ui_app.persist(app)
         }
         .FontPick(ix) => {
             app.text_font = ix.to_u8()

@@ -38,6 +38,43 @@ test "config sanitizes bounds and persists through JSON" {
     assert !bloodshot.model.LastSelection.valid(bad)
 }
 
+test "stroke color and width sanitize and persist" {
+    let custom = bloodshot.config.sanitize(bloodshot.model.Config {
+        stroke_color: "#123456"
+        stroke_color_ix: bloodshot.markup.CUSTOM_COLOR_IX
+        stroke_width: 99u64
+        text_size: 500u64
+    })
+    assert custom.stroke_color == "#123456"
+    assert custom.stroke_color_ix == bloodshot.markup.CUSTOM_COLOR_IX
+    assert custom.stroke_width == 30u64
+    assert custom.text_size == 120u64
+    assert custom.redact_block == 12u64
+    let bad_custom = bloodshot.config.sanitize(bloodshot.model.Config {
+        stroke_color: "nope"
+        stroke_color_ix: bloodshot.markup.CUSTOM_COLOR_IX
+        stroke_width: 0u64
+        text_size: 0u64
+    })
+    assert bad_custom.stroke_color_ix == 0u64
+    assert bad_custom.stroke_color == "#E5484D"
+    assert bad_custom.stroke_width == 1u64
+    assert bad_custom.text_size == 12u64
+    assert bloodshot.config.sanitize(bloodshot.model.Config { redact_block: 1u64 }).redact_block == 4u64
+    assert bloodshot.config.sanitize(bloodshot.model.Config { redact_block: 999u64 }).redact_block == 60u64
+    let palette = bloodshot.config.sanitize(bloodshot.model.Config {
+        stroke_color: "#000000"
+        stroke_color_ix: 5u64
+    })
+    assert palette.stroke_color_ix == 5u64
+    assert palette.stroke_color == bloodshot.markup.palette_color(5u64).hex()
+    let old = std.json.decode<bloodshot.model.Config>("{\"version\":1,\"hotkey\":\"Ctrl+Alt+S\"}") ?? bloodshot.model.Config {}
+    assert old.stroke_color == "#E5484D"
+    assert old.stroke_color_ix == 0u64
+    assert old.stroke_width == 6u64
+    assert old.text_size == 36u64
+}
+
 test "config save and load round-trip in memory" {
     provide { std.sys.MemFs } {
         let cfg = bloodshot.model.Config {
@@ -50,6 +87,11 @@ test "config save and load round-trip in memory" {
             auto_hide_on_capture: true
             last_selection: bloodshot.model.LastSelection { x: 1, y: 2, w: 30, h: 40 }
             last_path: "/tmp/shots/a.jpg"
+            stroke_color: "#123456"
+            stroke_color_ix: 8u64
+            stroke_width: 14u64
+            text_size: 52u64
+            redact_block: 24u64
         }
         assert bloodshot.config.save("/cfg", cfg)
         assert std.sys.Fs.exists(bloodshot.config.path("/cfg")) catch { std.sys.IoError { .. } => false }
@@ -67,6 +109,11 @@ test "config save and load round-trip in memory" {
         assert back.auto_hide_on_capture
         assert back.last_selection.w == 30
         assert back.last_path == "/tmp/shots/a.jpg"
+        assert back.stroke_color == "#123456"
+        assert back.stroke_color_ix == 8u64
+        assert back.stroke_width == 14u64
+        assert back.text_size == 52u64
+        assert back.redact_block == 24u64
         assert bloodshot.config.try_load("/missing") is .None
     }
 }

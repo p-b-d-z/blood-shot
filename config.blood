@@ -6,6 +6,42 @@ pub fn path(dir: str) -> str {
 }
 
 pub fn sanitize(cfg0: bloodshot.model.Config) -> bloodshot.model.Config {
+    let ix = if (cfg0.stroke_color_ix <= bloodshot.markup.CUSTOM_COLOR_IX) {
+        cfg0.stroke_color_ix
+    } else {
+        0u64
+    }
+    let parsed = bloodshot.markup.parse_hex(cfg0.stroke_color)
+    let use_custom = ix == bloodshot.markup.CUSTOM_COLOR_IX && parsed.is_some()
+    let color = if (use_custom) {
+        parsed ?? bloodshot.markup.palette_color(0u64)
+    } else if (ix < bloodshot.markup.COLOR_COUNT) {
+        bloodshot.markup.palette_color(ix)
+    } else {
+        bloodshot.markup.palette_color(0u64)
+    }
+    let color_ix = if (use_custom || ix < bloodshot.markup.COLOR_COUNT) { ix } else { 0u64 }
+    let width = if (cfg0.stroke_width < 1u64) {
+        1u64
+    } else if (cfg0.stroke_width > 30u64) {
+        30u64
+    } else {
+        cfg0.stroke_width
+    }
+    let text_size = if (cfg0.text_size < 12u64) {
+        12u64
+    } else if (cfg0.text_size > 120u64) {
+        120u64
+    } else {
+        cfg0.text_size
+    }
+    let redact_block = if (cfg0.redact_block < bloodshot.markup.REDACT_BLOCK_MIN) {
+        bloodshot.markup.REDACT_BLOCK_MIN
+    } else if (cfg0.redact_block > bloodshot.markup.REDACT_BLOCK_MAX) {
+        bloodshot.markup.REDACT_BLOCK_MAX
+    } else {
+        cfg0.redact_block
+    }
     let cfg = bloodshot.model.Config {
         version: 1u64
         hotkey: cfg0.hotkey.trim().clone()
@@ -17,6 +53,11 @@ pub fn sanitize(cfg0: bloodshot.model.Config) -> bloodshot.model.Config {
         auto_hide_on_capture: cfg0.auto_hide_on_capture
         last_selection: cfg0.last_selection
         last_path: cfg0.last_path.trim().clone()
+        stroke_color: color.hex()
+        stroke_color_ix: color_ix
+        stroke_width: width
+        text_size: text_size
+        redact_block: redact_block
     }
     if (cfg.hotkey.is_empty()) {
         cfg.hotkey = bloodshot.util.DEFAULT_HOTKEY.clone()

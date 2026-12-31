@@ -39,6 +39,11 @@ pub struct Config {
     pub auto_hide_on_capture: bool = false
     pub last_selection: LastSelection = LastSelection {}
     pub last_path: str = ""
+    pub stroke_color: str = "#E5484D"
+    pub stroke_color_ix: u64 = 0
+    pub stroke_width: u64 = 6
+    pub text_size: u64 = 36
+    pub redact_block: u64 = 12
 }
 
 pub fn CaptureMode.ix(m: CaptureMode) -> u64 {
