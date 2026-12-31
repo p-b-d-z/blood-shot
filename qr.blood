@@ -1,0 +1,1556 @@
+/// Pure Blood QR code detection and decoding for screenshot pixels.
+namespace bloodshot.qr
+
+@derive(Copy, Eq, Show)
+pub enum PayloadKind {
+    Link
+    Text
+    Wifi
+}
+
+@derive(Copy, Eq, Show)
+pub enum WifiAuth {
+    Open
+    Wep
+    Wpa
+    Wpa3
+}
+
+@derive(Eq)
+pub struct WifiConfig {
+    pub ssid: str = ""
+    pub password: str = ""
+    pub auth: WifiAuth = WifiAuth.Open
+    pub hidden: bool = false
+}
+
+pub fn WifiAuth.label(a: WifiAuth) -> str {
+    match a {
+        .Open => "Open"
+        .Wep => "WEP"
+        .Wpa => "WPA/WPA2"
+        .Wpa3 => "WPA3"
+    }
+}
+
+pub fn WifiAuth.code(a: WifiAuth) -> u64 {
+    match a {
+        .Open => 0u64
+        .Wep => 1u64
+        .Wpa => 2u64
+        .Wpa3 => 3u64
+    }
+}
+
+@derive(Eq)
+pub struct Result {
+    pub text: str = ""
+    pub kind: PayloadKind = PayloadKind.Text
+    pub x: u64 = 0
+    pub y: u64 = 0
+    pub size: u64 = 0
+}
+
+@derive(Copy, Eq)
+struct Finder {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    module: f32 = 1.0
+    count: u64 = 0
+    used: bool = false
+}
+
+@derive(Eq)
+struct Candidate {
+    tl: Finder = Finder {}
+    tr: Finder = Finder {}
+    bl: Finder = Finder {}
+    ia: u64 = 0
+    ib: u64 = 0
+    ic: u64 = 0
+    score: f32 = 0.0
+}
+
+const ALPHANUM: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+
+// Error correction codewords per block, indexed by version 1..40. Index 0 is unused.
+const ECC_L: [u64; 41] = [
+    0u64, 7u64, 10u64, 15u64, 20u64, 26u64, 18u64, 20u64, 24u64, 30u64, 18u64,
+    20u64, 24u64, 26u64, 30u64, 22u64, 24u64, 28u64, 30u64, 28u64, 28u64,
+    28u64, 28u64, 30u64, 30u64, 26u64, 28u64, 30u64, 30u64, 30u64, 30u64,
+    30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64,
+]
+
+const ECC_M: [u64; 41] = [
+    0u64, 10u64, 16u64, 26u64, 18u64, 24u64, 16u64, 18u64, 22u64, 22u64, 26u64,
+    30u64, 22u64, 22u64, 24u64, 24u64, 28u64, 28u64, 26u64, 26u64, 26u64,
+    26u64, 28u64, 28u64, 28u64, 28u64, 28u64, 28u64, 28u64, 28u64, 28u64,
+    28u64, 28u64, 28u64, 28u64, 28u64, 28u64, 28u64, 28u64, 28u64, 28u64,
+]
+
+const ECC_Q: [u64; 41] = [
+    0u64, 13u64, 22u64, 18u64, 26u64, 18u64, 24u64, 18u64, 22u64, 20u64, 24u64,
+    28u64, 26u64, 24u64, 20u64, 30u64, 24u64, 28u64, 28u64, 26u64, 30u64,
+    28u64, 30u64, 30u64, 30u64, 30u64, 28u64, 30u64, 30u64, 30u64, 30u64,
+    30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64,
+]
+
+const ECC_H: [u64; 41] = [
+    0u64, 17u64, 28u64, 22u64, 16u64, 22u64, 28u64, 26u64, 26u64, 24u64, 28u64,
+    24u64, 28u64, 22u64, 24u64, 24u64, 30u64, 28u64, 28u64, 26u64, 28u64,
+    30u64, 24u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64,
+    30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64, 30u64,
+]
+
+// Number of error correction blocks, indexed by version 1..40. Index 0 is unused.
+const BLK_L: [u64; 41] = [
+    0u64, 1u64, 1u64, 1u64, 1u64, 1u64, 2u64, 2u64, 2u64, 2u64, 4u64,
+    4u64, 4u64, 4u64, 4u64, 6u64, 6u64, 6u64, 6u64, 7u64, 8u64,
+    8u64, 9u64, 9u64, 10u64, 12u64, 12u64, 12u64, 13u64, 14u64, 15u64,
+    16u64, 17u64, 18u64, 19u64, 19u64, 20u64, 21u64, 22u64, 24u64, 25u64,
+]
+
+const BLK_M: [u64; 41] = [
+    0u64, 1u64, 1u64, 1u64, 2u64, 2u64, 4u64, 4u64, 4u64, 5u64, 5u64,
+    5u64, 8u64, 9u64, 9u64, 10u64, 10u64, 11u64, 13u64, 14u64, 16u64,
+    17u64, 17u64, 18u64, 20u64, 21u64, 23u64, 25u64, 26u64, 28u64, 29u64,
+    31u64, 33u64, 35u64, 37u64, 38u64, 40u64, 43u64, 45u64, 47u64, 49u64,
+]
+
+const BLK_Q: [u64; 41] = [
+    0u64, 1u64, 1u64, 2u64, 2u64, 4u64, 4u64, 6u64, 6u64, 8u64, 8u64,
+    8u64, 10u64, 12u64, 16u64, 12u64, 17u64, 16u64, 18u64, 21u64, 20u64,
+    23u64, 23u64, 25u64, 27u64, 29u64, 34u64, 34u64, 35u64, 38u64, 40u64,
+    43u64, 45u64, 48u64, 51u64, 53u64, 56u64, 59u64, 62u64, 65u64, 68u64,
+]
+
+const BLK_H: [u64; 41] = [
+    0u64, 1u64, 1u64, 2u64, 4u64, 4u64, 4u64, 5u64, 6u64, 8u64, 8u64,
+    11u64, 11u64, 16u64, 16u64, 18u64, 16u64, 19u64, 21u64, 25u64, 25u64,
+    25u64, 34u64, 30u64, 32u64, 35u64, 37u64, 40u64, 42u64, 45u64, 48u64,
+    51u64, 54u64, 57u64, 60u64, 63u64, 66u64, 70u64, 74u64, 77u64, 81u64,
+]
+
+fn absf(v: f32) -> f32 {
+    if (v < 0.0) { 0.0 - v } else { v }
+}
+
+fn minf(a: f32, b: f32) -> f32 {
+    if (a < b) { a } else { b }
+}
+
+fn maxf(a: f32, b: f32) -> f32 {
+    if (a > b) { a } else { b }
+}
+
+pub fn is_link(text: str) -> bool {
+    let s = text.trim()
+    let low = std.text.ascii_lower_str(s)
+    low.starts_with("http://") || low.starts_with("https://") || low.starts_with("mailto:") || low.starts_with("www.")
+}
+
+pub fn link_href(text: str) -> str {
+    let s = text.trim()
+    let low = std.text.ascii_lower_str(s)
+    if (low.starts_with("www.")) {
+        let out = "https://"
+        out.push(s)
+        out
+    } else {
+        s.clone()
+    }
+}
+
+pub fn link_host(text: str) -> str {
+    let s = text.trim()
+    let low = std.text.ascii_lower_str(s)
+    let rest = if (low.starts_with("https://")) {
+        s[8u64..s.len()]
+    } else if (low.starts_with("http://")) {
+        s[7u64..s.len()]
+    } else if (low.starts_with("mailto:")) {
+        s[7u64..s.len()]
+    } else {
+        s
+    }
+    let end = rest.len()
+    let i = 0u64
+    while (i < rest.len()) {
+        let c = rest.byte(i)
+        if (c == '/' || c == '?' || c == '#' || c == ':') {
+            end = i
+            break
+        }
+        i += 1u64
+    }
+    if (end == 0u64) {
+        s.clone()
+    } else {
+        let part: view str = rest[0u64..end]
+        let out = ""
+        out.push(part)
+        out
+    }
+}
+
+fn starts_wifi_prefix(s: str) -> bool {
+    if (s.len() < 5u64) {
+        return false
+    }
+    let b0 = s.byte(0u64)
+    let b1 = s.byte(1u64)
+    let b2 = s.byte(2u64)
+    let b3 = s.byte(3u64)
+    let b4 = s.byte(4u64)
+    (b0 == 'W' || b0 == 'w') &&
+        (b1 == 'I' || b1 == 'i') &&
+        (b2 == 'F' || b2 == 'f') &&
+        (b3 == 'I' || b3 == 'i') &&
+        b4 == ':'
+}
+
+/// Parses a standard `WIFI:T:...;S:...;P:...;H:...;;` QR payload.
+pub fn parse_wifi(text: str) -> Option<WifiConfig> {
+    let s = text.trim()
+    if (!bloodshot.qr.starts_wifi_prefix(s)) {
+        return .None
+    }
+    let i = 5u64
+    let ssid = ""
+    let password = ""
+    let auth_raw = ""
+    let hidden = false
+    let saw_ssid = false
+    while (i < s.len()) {
+        while (i < s.len() && s.byte(i) == ';') {
+            i += 1u64
+        }
+        if (i >= s.len()) {
+            break
+        }
+        let key_start = i
+        while (i < s.len() && s.byte(i) != ':' && s.byte(i) != ';') {
+            i += 1u64
+        }
+        if (i >= s.len() || s.byte(i) != ':') {
+            break
+        }
+        let key: view str = s[key_start..i]
+        i += 1u64
+        let val_bytes: Vec<u8> = []
+        while (i < s.len()) {
+            let b = s.byte(i)
+            if (b == '\\' && i + 1u64 < s.len()) {
+                val_bytes.push(s.byte(i + 1u64))
+                i += 2u64
+            } else if (b == ';') {
+                i += 1u64
+                break
+            } else {
+                val_bytes.push(b)
+                i += 1u64
+            }
+        }
+        let val = bloodshot.qr.bytes_to_text(val_bytes)
+        if (key == "S" || key == "s") {
+            ssid = val
+            saw_ssid = true
+        } else if (key == "P" || key == "p") {
+            password = val
+        } else if (key == "T" || key == "t") {
+            auth_raw = val
+        } else if (key == "H" || key == "h") {
+            let low = std.text.ascii_lower_str(val.trim())
+            hidden = low == "true" || low == "1" || low == "yes"
+        }
+    }
+    if (!saw_ssid || ssid.is_empty()) {
+        return .None
+    }
+    let auth_low = std.text.ascii_lower_str(auth_raw.trim())
+    let auth: Option<WifiAuth> = if (auth_low.is_empty() || auth_low == "nopass" || auth_low == "none" || auth_low == "open") {
+        .Some(WifiAuth.Open)
+    } else if (auth_low == "wep") {
+        .Some(WifiAuth.Wep)
+    } else if (auth_low == "wpa3" || auth_low == "sae" || auth_low.contains("sae")) {
+        .Some(WifiAuth.Wpa3)
+    } else if (auth_low == "wpa" || auth_low == "wpa2" || auth_low.starts_with("wpa")) {
+        .Some(WifiAuth.Wpa)
+    } else {
+        .None
+    }
+    let .Some(a) = auth else {
+        return .None
+    }
+    if (!(a is WifiAuth.Open) && password.is_empty()) {
+        return .None
+    }
+    .Some(WifiConfig { ssid, password, auth: a, hidden })
+}
+
+pub fn wifi_meta(config: WifiConfig) -> str {
+    let out = bloodshot.qr.WifiAuth.label(config.auth)
+    if (config.auth is bloodshot.qr.WifiAuth.Open) {
+        out.push(" · No password")
+    } else {
+        out.push(" · Password protected")
+    }
+    if (config.hidden) {
+        out.push(" · Hidden")
+    }
+    out
+}
+
+pub fn classify(text: str) -> PayloadKind {
+    if (bloodshot.qr.parse_wifi(text) is .Some(_)) {
+        PayloadKind.Wifi
+    } else if (bloodshot.qr.is_link(text)) {
+        PayloadKind.Link
+    } else {
+        PayloadKind.Text
+    }
+}
+
+/// Detect and decode every QR code in tightly packed straight RGBA8 pixels.
+pub fn detect_pixels(pixels: [u8], w: u64, h: u64) -> Vec<Result> {
+    let out: Vec<Result> = []
+    if (w < 21u64 || h < 21u64 || pixels.len() < w * h * 4u64) {
+        return out
+    }
+    let bin = bloodshot.qr.binarize(pixels, w, h, false)
+    out = bloodshot.qr.detect_binary(bin, w, h)
+    if (out.len() == 0u64) {
+        let inv = bloodshot.qr.binarize(pixels, w, h, true)
+        out = bloodshot.qr.detect_binary(inv, w, h)
+    }
+    out
+}
+
+fn luminance(pixels: [u8], px_ix: u64) -> u64 {
+    let r = pixels[px_ix].to_u64()
+    let g = pixels[px_ix + 1u64].to_u64()
+    let b = pixels[px_ix + 2u64].to_u64()
+    (r * 299u64 + g * 587u64 + b * 114u64) / 1000u64
+}
+
+fn otsu_threshold(pixels: [u8], w: u64, h: u64) -> u8 {
+    let hist: Vec<u64> = Vec.filled(256u64, 0u64)
+    let count = w * h
+    let i = 0u64
+    while (i < count) {
+        let lum = bloodshot.qr.luminance(pixels, i * 4u64)
+        hist[lum] += 1u64
+        i += 1u64
+    }
+    let total = count.to_f64()
+    let sum_all = 0.0
+    for t in 0..256u64 {
+        sum_all += t.to_f64() * hist[t].to_f64()
+    }
+    let sum_b = 0.0
+    let w_b = 0.0
+    let best = -1.0
+    let threshold = 128u8
+    for t in 0..256u64 {
+        w_b += hist[t].to_f64()
+        if (w_b <= 0.0 || w_b >= total) {
+            continue
+        }
+        sum_b += t.to_f64() * hist[t].to_f64()
+        let w_f = total - w_b
+        let m_b = sum_b / w_b
+        let m_f = (sum_all - sum_b) / w_f
+        let diff = m_b - m_f
+        let between = w_b * w_f * diff * diff
+        if (between > best) {
+            best = between
+            threshold = t.to_u8()
+        }
+    }
+    threshold
+}
+
+fn binarize(pixels: [u8], w: u64, h: u64, invert: bool) -> Vec<u8> {
+    let threshold = bloodshot.qr.otsu_threshold(pixels, w, h)
+    let count = w * h
+    let out: Vec<u8> = Vec.filled(count, 0u8)
+    let th = threshold.to_u64()
+    let i = 0u64
+    while (i < count) {
+        let lum = bloodshot.qr.luminance(pixels, i * 4u64)
+        let dark = lum <= th
+        let bit = if (invert) { !dark } else { dark }
+        out[i] = if (bit) { 1u8 } else { 0u8 }
+        i += 1u64
+    }
+    out
+}
+
+fn near_ratio(value: u64, expected: f32, unit: f32) -> bool {
+    bloodshot.qr.absf(value.to_f32() - expected) <= unit * 0.68
+}
+
+fn finder_ratio(r0: u64, r1: u64, r2: u64, r3: u64, r4: u64) -> bool {
+    let total = r0 + r1 + r2 + r3 + r4
+    if (total < 7u64) {
+        return false
+    }
+    let unit = total.to_f32() / 7.0
+    bloodshot.qr.near_ratio(r0, unit, unit) &&
+        bloodshot.qr.near_ratio(r1, unit, unit) &&
+        bloodshot.qr.near_ratio(r2, unit * 3.0, unit) &&
+        bloodshot.qr.near_ratio(r3, unit, unit) &&
+        bloodshot.qr.near_ratio(r4, unit, unit)
+}
+
+fn bit_at(bin: [u8], w: u64, h: u64, x: u64, y: u64) -> bool {
+    if (x >= w || y >= h) {
+        return false
+    }
+    bin[y * w + x] != 0u8
+}
+
+fn cross_check_vertical(bin: [u8], w: u64, h: u64, x: u64, y: u64) -> Option<(f32, f32)> {
+    if (!bloodshot.qr.bit_at(bin, w, h, x, y)) {
+        return .None
+    }
+    let y1 = y
+    while (y1 > 0u64 && bloodshot.qr.bit_at(bin, w, h, x, y1 - 1u64)) {
+        y1 -= 1u64
+    }
+    let y2 = y
+    while (y2 + 1u64 < h && bloodshot.qr.bit_at(bin, w, h, x, y2 + 1u64)) {
+        y2 += 1u64
+    }
+    let center = y2 - y1 + 1u64
+    let w1 = y1
+    while (w1 > 0u64 && !bloodshot.qr.bit_at(bin, w, h, x, w1 - 1u64)) {
+        w1 -= 1u64
+    }
+    let w2 = y2
+    while (w2 + 1u64 < h && !bloodshot.qr.bit_at(bin, w, h, x, w2 + 1u64)) {
+        w2 += 1u64
+    }
+    let up_white = y1 - w1
+    let down_white = w2 - y2
+    let b1 = w1
+    while (b1 > 0u64 && bloodshot.qr.bit_at(bin, w, h, x, b1 - 1u64)) {
+        b1 -= 1u64
+    }
+    let b2 = w2
+    while (b2 + 1u64 < h && bloodshot.qr.bit_at(bin, w, h, x, b2 + 1u64)) {
+        b2 += 1u64
+    }
+    let up_black = w1 - b1
+    let down_black = b2 - w2
+    if (!bloodshot.qr.finder_ratio(up_black, up_white, center, down_white, down_black)) {
+        return .None
+    }
+    let total = up_black + up_white + center + down_white + down_black
+    let cy = (y1 + y2 + 1u64).to_f32() * 0.5
+    .Some((cy, total.to_f32() / 7.0))
+}
+
+fn cross_check_horizontal(bin: [u8], w: u64, h: u64, x: u64, y: u64) -> Option<(f32, f32)> {
+    if (!bloodshot.qr.bit_at(bin, w, h, x, y)) {
+        return .None
+    }
+    let x1 = x
+    while (x1 > 0u64 && bloodshot.qr.bit_at(bin, w, h, x1 - 1u64, y)) {
+        x1 -= 1u64
+    }
+    let x2 = x
+    while (x2 + 1u64 < w && bloodshot.qr.bit_at(bin, w, h, x2 + 1u64, y)) {
+        x2 += 1u64
+    }
+    let center = x2 - x1 + 1u64
+    let w1 = x1
+    while (w1 > 0u64 && !bloodshot.qr.bit_at(bin, w, h, w1 - 1u64, y)) {
+        w1 -= 1u64
+    }
+    let w2 = x2
+    while (w2 + 1u64 < w && !bloodshot.qr.bit_at(bin, w, h, w2 + 1u64, y)) {
+        w2 += 1u64
+    }
+    let left_white = x1 - w1
+    let right_white = w2 - x2
+    let b1 = w1
+    while (b1 > 0u64 && bloodshot.qr.bit_at(bin, w, h, b1 - 1u64, y)) {
+        b1 -= 1u64
+    }
+    let b2 = w2
+    while (b2 + 1u64 < w && bloodshot.qr.bit_at(bin, w, h, b2 + 1u64, y)) {
+        b2 += 1u64
+    }
+    let left_black = w1 - b1
+    let right_black = b2 - w2
+    if (!bloodshot.qr.finder_ratio(left_black, left_white, center, right_white, right_black)) {
+        return .None
+    }
+    let total = left_black + left_white + center + right_white + right_black
+    let cx = (x1 + x2 + 1u64).to_f32() * 0.5
+    .Some((cx, total.to_f32() / 7.0))
+}
+
+fn add_finder(mut clusters: Vec<Finder>, cx: f32, cy: f32, module: f32) {
+    let tol = maxf(module * 2.4, 2.0)
+    let i = 0u64
+    while (i < clusters.len()) {
+        let dx = bloodshot.qr.absf(clusters[i].x - cx)
+        let dy = bloodshot.qr.absf(clusters[i].y - cy)
+        let dm = bloodshot.qr.absf(clusters[i].module - module)
+        if (dx <= tol && dy <= tol && dm <= maxf(clusters[i].module, module) * 0.9) {
+            let n = clusters[i].count
+            let nf = n.to_f32()
+            clusters[i].x = (clusters[i].x * nf + cx) / (nf + 1.0)
+            clusters[i].y = (clusters[i].y * nf + cy) / (nf + 1.0)
+            clusters[i].module = (clusters[i].module * nf + module) / (nf + 1.0)
+            clusters[i].count = n + 1u64
+            return
+        }
+        i += 1u64
+    }
+    clusters.push(Finder { x: cx, y: cy, module, count: 1u64 })
+}
+
+fn scan_finders(bin: [u8], w: u64, h: u64) -> Vec<Finder> {
+    let clusters: Vec<Finder> = []
+    let y = 0u64
+    while (y < h) {
+        let x = 0u64
+        let r1 = 0u64
+        let r2 = 0u64
+        let r3 = 0u64
+        let r4 = 0u64
+        let run_count = 0u64
+        let cur = bloodshot.qr.bit_at(bin, w, h, 0u64, y)
+        let cur_len = 0u64
+        while (x < w) {
+            let bit = bloodshot.qr.bit_at(bin, w, h, x, y)
+            if (bit == cur) {
+                cur_len += 1u64
+            } else {
+                // A run just ended at x.
+                if (cur && run_count >= 4u64) {
+                    let c0 = r1
+                    let c1 = r2
+                    let c2 = r3
+                    let c3 = r4
+                    let c4 = cur_len
+                    if (bloodshot.qr.finder_ratio(c0, c1, c2, c3, c4)) {
+                        let cx_guess = x - c4 - c3 - c2 / 2u64
+                        if (bloodshot.qr.cross_check_vertical(bin, w, h, cx_guess, y) is .Some((cy, mod_v))) {
+                            let iy = if (cy < 0.0) { 0u64 } else { std.f32.floor(cy).to_u64() }
+                            if (bloodshot.qr.cross_check_horizontal(bin, w, h, cx_guess, iy) is .Some((cx, mod_h))) {
+                                bloodshot.qr.add_finder(mut clusters, cx, cy, (mod_v + mod_h) * 0.5)
+                            }
+                        }
+                    }
+                }
+                r1 = r2
+                r2 = r3
+                r3 = r4
+                r4 = cur_len
+                run_count += 1u64
+                cur = bit
+                cur_len = 1u64
+            }
+            x += 1u64
+        }
+        // Final run of the row.
+        if (cur && run_count >= 4u64) {
+            let c0 = r1
+            let c1 = r2
+            let c2 = r3
+            let c3 = r4
+            let c4 = cur_len
+            if (bloodshot.qr.finder_ratio(c0, c1, c2, c3, c4)) {
+                let cx_guess = w - c4 - c3 - c2 / 2u64
+                if (bloodshot.qr.cross_check_vertical(bin, w, h, cx_guess, y) is .Some((cy, mod_v))) {
+                    let iy = if (cy < 0.0) { 0u64 } else { std.f32.floor(cy).to_u64() }
+                    if (bloodshot.qr.cross_check_horizontal(bin, w, h, cx_guess, iy) is .Some((cx, mod_h))) {
+                        bloodshot.qr.add_finder(mut clusters, cx, cy, (mod_v + mod_h) * 0.5)
+                    }
+                }
+            }
+        }
+        y += 1u64
+    }
+    let out: Vec<Finder> = []
+    for i in 0..clusters.len() {
+        if (clusters[i].count >= 2u64) {
+            out.push(clusters[i])
+        }
+    }
+    out
+}
+
+fn dist_sq(a: Finder, b: Finder) -> f32 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    dx * dx + dy * dy
+}
+
+fn new_candidate(a: Finder, ia: u64, b: Finder, ib: u64, c: Finder, ic: u64) -> Option<Candidate> {
+    let dab = bloodshot.qr.dist_sq(a, b)
+    let dac = bloodshot.qr.dist_sq(a, c)
+    let dbc = bloodshot.qr.dist_sq(b, c)
+    let right_ix = 0u64
+    let p1 = b
+    let p2 = c
+    let i1 = ib
+    let i2 = ic
+    let hyp = 0.0
+    let leg_a = 0.0
+    let leg_b = 0.0
+    if (dab >= dac && dab >= dbc) {
+        right_ix = 2u64
+        p1 = a
+        p2 = b
+        i1 = ia
+        i2 = ib
+        hyp = dab
+        leg_a = dac
+        leg_b = dbc
+    } else if (dac >= dab && dac >= dbc) {
+        right_ix = 1u64
+        p1 = a
+        p2 = c
+        i1 = ia
+        i2 = ic
+        hyp = dac
+        leg_a = dab
+        leg_b = dbc
+    } else {
+        right_ix = 0u64
+        p1 = b
+        p2 = c
+        i1 = ib
+        i2 = ic
+        hyp = dbc
+        leg_a = dab
+        leg_b = dac
+    }
+    if (hyp <= 0.0 || leg_a <= 0.0 || leg_b <= 0.0) {
+        return .None
+    }
+    let leg_max = maxf(leg_a, leg_b)
+    let leg_min = minf(leg_a, leg_b)
+    if (leg_min < leg_max * 0.62) {
+        return .None
+    }
+    // Right angle check: legs should satisfy leg_a + leg_b ~ hyp.
+    let hyp_err = bloodshot.qr.absf((leg_a + leg_b) - hyp) / hyp
+    if (hyp_err > 0.34) {
+        return .None
+    }
+    let r = if (right_ix == 0u64) { a } else if (right_ix == 1u64) { b } else { c }
+    let ir = if (right_ix == 0u64) { ia } else if (right_ix == 1u64) { ib } else { ic }
+    let v1x = p1.x - r.x
+    let v1y = p1.y - r.y
+    let v2x = p2.x - r.x
+    let v2y = p2.y - r.y
+    let cross = v1x * v2y - v1y * v2x
+    let tr = p1
+    let bl = p2
+    let itr = i1
+    let ibl = i2
+    if (cross < 0.0) {
+        tr = p2
+        bl = p1
+        itr = i2
+        ibl = i1
+    }
+    let side = std.f32.sqrt(leg_a)
+    if (side < 7.0) {
+        return .None
+    }
+    let count_sum = (a.count + b.count + c.count).to_f32()
+    let score = hyp_err * 100.0 + (1.0 - leg_min / leg_max) * 40.0 - count_sum * 0.02
+    .Some(Candidate {
+        tl: r
+        tr
+        bl
+        ia: ir
+        ib: itr
+        ic: ibl
+        score
+    })
+}
+
+fn find_candidates(clusters: Vec<Finder>) -> Vec<Candidate> {
+    let out: Vec<Candidate> = []
+    let n = clusters.len()
+    if (n < 3u64) {
+        return out
+    }
+    for i in 0..n {
+        for j in i + 1u64..n {
+            for k in j + 1u64..n {
+                if (bloodshot.qr.new_candidate(clusters[i], i, clusters[j], j, clusters[k], k) is .Some(c)) {
+                    out.push(c)
+                }
+            }
+        }
+    }
+    out.sort_by(|a: Candidate, b: Candidate| -> std.Ordering {
+        if (a.score < b.score) {
+            .Less
+        } else if (a.score > b.score) {
+            .Greater
+        } else {
+            .Equal
+        }
+    })
+    out
+}
+
+fn detect_binary(bin: Vec<u8>, w: u64, h: u64) -> Vec<Result> {
+    let out: Vec<Result> = []
+    let clusters = bloodshot.qr.scan_finders(bin, w, h)
+    if (clusters.len() < 3u64) {
+        return out
+    }
+    let candidates = bloodshot.qr.find_candidates(clusters)
+    let mut_used: Vec<bool> = Vec.filled(clusters.len(), false)
+    let decoded: Vec<Result> = []
+    let round = 0u64
+    while (round < 8u64) {
+        let chosen: Candidate = Candidate {}
+        let found: Option<Result> = .None
+        for ci in 0..candidates.len() {
+            let c = candidates[ci].clone()
+            if (mut_used[c.ia] || mut_used[c.ib] || mut_used[c.ic]) {
+                continue
+            }
+            if (bloodshot.qr.decode_candidate(bin, w, h, c) is .Some(res)) {
+                chosen = c
+                found = .Some(res)
+                break
+            }
+        }
+        let .Some(res) = found else {
+            break
+        }
+        mut_used[chosen.ia] = true
+        mut_used[chosen.ib] = true
+        mut_used[chosen.ic] = true
+        let dup = false
+        for i in 0..decoded.len() {
+            if (decoded[i].text == res.text) {
+                dup = true
+            }
+        }
+        if (!dup) {
+            decoded.push(res)
+        }
+    }
+    decoded
+}
+
+
+fn ecc_per_block(ecl: u64, version: u64) -> u64 {
+    match ecl {
+        0u64 => ECC_L[version],
+        1u64 => ECC_M[version],
+        2u64 => ECC_Q[version],
+        _ => ECC_H[version],
+    }
+}
+
+fn block_count(ecl: u64, version: u64) -> u64 {
+    match ecl {
+        0u64 => BLK_L[version],
+        1u64 => BLK_M[version],
+        2u64 => BLK_Q[version],
+        _ => BLK_H[version],
+    }
+}
+
+fn align_positions(version: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if (version <= 1u64) {
+        return out
+    }
+    let num = version / 7u64 + 2u64
+    let step = if (version == 32u64) {
+        26u64
+    } else {
+        ((version * 4u64 + num * 2u64 + 1u64) / (num * 2u64 - 2u64)) * 2u64
+    }
+    out.push(6u64)
+    let i = num - 1u64
+    let pos = version * 4u64 + 10u64
+    while (i >= 1u64) {
+        out.push(pos)
+        i -= 1u64
+        pos -= step
+    }
+    out.sort()
+    out
+}
+
+fn mark_function_modules(mut fnm: Vec<u8>, dim: u64, version: u64) {
+    for y in 0..dim {
+        for x in 0..dim {
+            let is_finder = (x < 9u64 && y < 9u64) ||
+                (x >= dim - 8u64 && y < 9u64) ||
+                (x < 9u64 && y >= dim - 8u64)
+            let is_timing = x == 6u64 || y == 6u64
+            if (is_finder || is_timing) {
+                fnm[y * dim + x] = 1u8
+            }
+        }
+    }
+    if (version >= 2u64) {
+        let pos = bloodshot.qr.align_positions(version)
+        let n = pos.len()
+        for i in 0..n {
+            for j in 0..n {
+                let cx = pos[i]
+                let cy = pos[j]
+                let overlaps = (cx == 6u64 && cy == 6u64) ||
+                    (cx == 6u64 && cy == dim - 7u64) ||
+                    (cx == dim - 7u64 && cy == 6u64)
+                if (overlaps) {
+                    continue
+                }
+                let y0 = cy - 2u64
+                let x0 = cx - 2u64
+                for dy in 0..5u64 {
+                    for dx in 0..5u64 {
+                        fnm[(y0 + dy) * dim + (x0 + dx)] = 1u8
+                    }
+                }
+            }
+        }
+    }
+    if (version >= 7u64) {
+        for y in 0..6u64 {
+            for x in 0..3u64 {
+                fnm[y * dim + (dim - 11u64 + x)] = 1u8
+                fnm[(dim - 11u64 + y) * dim + x] = 1u8
+            }
+        }
+    }
+}
+
+fn format_remainder(data: u64) -> u64 {
+    let rem = data
+    let i = 0u64
+    while (i < 10u64) {
+        rem = (rem << 1u64) ^ ((rem >> 9u64) * 0x537u64)
+        i += 1u64
+    }
+    rem & 1023u64
+}
+
+fn popcount(v: u64) -> u64 {
+    let x = v
+    let count = 0u64
+    while (x != 0u64) {
+        count += x & 1u64
+        x >>= 1u64
+    }
+    count
+}
+
+fn read_format_bits(mat: [u8], dim: u64) -> Option<(u64, u64)> {
+    let copy1 = 0u64
+    let i = 0u64
+    while (i < 15u64) {
+        let x = if (i <= 5u64) {
+            8u64
+        } else if (i == 6u64) {
+            8u64
+        } else if (i == 7u64) {
+            8u64
+        } else if (i == 8u64) {
+            7u64
+        } else {
+            14u64 - i
+        }
+        let y = if (i <= 5u64) {
+            i
+        } else if (i == 6u64) {
+            7u64
+        } else if (i == 7u64) {
+            8u64
+        } else if (i == 8u64) {
+            8u64
+        } else {
+            8u64
+        }
+        if (mat[y * dim + x] != 0u8) {
+            copy1 |= 1u64 << i
+        }
+        i += 1u64
+    }
+    let copy2 = 0u64
+    let j = 0u64
+    while (j < 15u64) {
+        let x = if (j < 8u64) { dim - 1u64 - j } else { 8u64 }
+        let y = if (j < 8u64) { 8u64 } else { dim - 15u64 + j }
+        if (mat[y * dim + x] != 0u8) {
+            copy2 |= 1u64 << j
+        }
+        j += 1u64
+    }
+    let best_ecl = 0u64
+    let best_mask = 0u64
+    let best_dist = 99u64
+    for ecl_fmt in 0..4u64 {
+        for mask in 0..8u64 {
+            let data = (ecl_fmt << 3u64) | mask
+            let valid = (((data << 10u64) | bloodshot.qr.format_remainder(data)) ^ 0x5412u64) & 0x7fffu64
+            let d1 = bloodshot.qr.popcount(copy1 ^ valid)
+            let d2 = bloodshot.qr.popcount(copy2 ^ valid)
+            let dist = if (d1 < d2) { d1 } else { d2 }
+            if (dist < best_dist) {
+                best_dist = dist
+                best_ecl = ecl_fmt
+                best_mask = mask
+            }
+        }
+    }
+    if (best_dist > 3u64) {
+        return .None
+    }
+    // Format bits: 0=M, 1=L, 2=H, 3=Q. Table order: L=0, M=1, Q=2, H=3.
+    let ecl = match best_ecl {
+        0u64 => 1u64
+        1u64 => 0u64
+        2u64 => 3u64
+        _ => 2u64
+    }
+    .Some((ecl, best_mask))
+}
+
+fn mask_bit(mask: u64, x: u64, y: u64) -> bool {
+    match mask {
+        0u64 => (x + y) % 2u64 == 0u64,
+        1u64 => y % 2u64 == 0u64,
+        2u64 => x % 3u64 == 0u64,
+        3u64 => (x + y) % 3u64 == 0u64,
+        4u64 => (x / 3u64 + y / 2u64) % 2u64 == 0u64,
+        5u64 => (x * y) % 2u64 + (x * y) % 3u64 == 0u64,
+        6u64 => ((x * y) % 2u64 + (x * y) % 3u64) % 2u64 == 0u64,
+        _ => ((x + y) % 2u64 + (x * y) % 3u64) % 2u64 == 0u64,
+    }
+}
+
+fn sample_module(bin: [u8], w: u64, h: u64, x: f32, y: f32) -> u8 {
+    if (x < 0.0 || y < 0.0) {
+        return 0u8
+    }
+    let ix = std.f32.floor(x).to_u64()
+    let iy = std.f32.floor(y).to_u64()
+    if (ix >= w || iy >= h) {
+        return 0u8
+    }
+    if (bin[iy * w + ix] != 0u8) { 1u8 } else { 0u8 }
+}
+
+fn sample_grid(bin: [u8], w: u64, h: u64, tl: Finder, tr: Finder, bl: Finder, dim: u64) -> Vec<u8> {
+    let mat: Vec<u8> = Vec.filled(dim * dim, 0u8)
+    let span = (dim - 7u64).to_f32()
+    let ex = (tr.x - tl.x) / span
+    let ey = (tr.y - tl.y) / span
+    let fx = (bl.x - tl.x) / span
+    let fy = (bl.y - tl.y) / span
+    for row in 0..dim {
+        for col in 0..dim {
+            let dx = (col.to_f32() + 0.5) - 3.5
+            let dy = (row.to_f32() + 0.5) - 3.5
+            let px = tl.x + dx * ex + dy * fx
+            let py = tl.y + dx * ey + dy * fy
+            // Majority vote around the module center for antialiased edges.
+            let c0 = bloodshot.qr.sample_module(bin, w, h, px, py)
+            let c1 = bloodshot.qr.sample_module(bin, w, h, px + ex * 0.28, py + ey * 0.28)
+            let c2 = bloodshot.qr.sample_module(bin, w, h, px - ex * 0.28, py - ey * 0.28)
+            let c3 = bloodshot.qr.sample_module(bin, w, h, px + fx * 0.28, py + fy * 0.28)
+            let c4 = bloodshot.qr.sample_module(bin, w, h, px - fx * 0.28, py - fy * 0.28)
+            let sum = c0.to_u64() + c1.to_u64() + c2.to_u64() + c3.to_u64() + c4.to_u64()
+            mat[row * dim + col] = if (sum >= 3u64) { 1u8 } else { 0u8 }
+        }
+    }
+    mat
+}
+
+fn read_codewords(mat: [u8], fnm: [u8], dim: u64, mask: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let acc = 0u64
+    let acc_bits = 0u64
+    let right: i64 = dim.to_i64() - 1i64
+    while (right >= 1i64) {
+        let col_base = if (right == 6i64) { 5i64 } else { right }
+        let vert = 0u64
+        while (vert < dim) {
+            for j in 0..2i64 {
+                let x = col_base - j
+                if (x < 0i64) {
+                    continue
+                }
+                let xu = x.to_u64()
+                let upward = ((col_base + 1i64) & 2i64) == 0i64
+                let y = if (upward) { dim - 1u64 - vert } else { vert }
+                if (fnm[y * dim + xu] != 0u8) {
+                    continue
+                }
+                let bit = mat[y * dim + xu]
+                if (bloodshot.qr.mask_bit(mask, xu, y)) {
+                    bit = if (bit != 0u8) { 0u8 } else { 1u8 }
+                }
+                acc = (acc << 1u64) | bit.to_u64()
+                acc_bits += 1u64
+                if (acc_bits == 8u64) {
+                    out.push((acc & 255u64).to_u8())
+                    acc = 0u64
+                    acc_bits = 0u64
+                }
+            }
+            vert += 1u64
+        }
+        right -= 2i64
+        if (right == 6i64) {
+            right = 5i64
+        }
+    }
+    out
+}
+
+fn gf_mul(a: u8, b: u8) -> u8 {
+    let x = a.to_u64()
+    let y = b.to_u64()
+    let r = 0u64
+    let i = 0u64
+    while (i < 8u64) {
+        if ((y & 1u64) != 0u64) {
+            r ^= x
+        }
+        let hi = x & 0x80u64
+        x = (x << 1u64) & 0xffu64
+        if (hi != 0u64) {
+            x ^= 0x1du64
+        }
+        y >>= 1u64
+        i += 1u64
+    }
+    r.to_u8()
+}
+
+fn gf_pow(a: u8, e: u64) -> u8 {
+    let result = 1u8
+    let base = a
+    let exp = e
+    while (exp > 0u64) {
+        if ((exp & 1u64) != 0u64) {
+            result = bloodshot.qr.gf_mul(result, base)
+        }
+        base = bloodshot.qr.gf_mul(base, base)
+        exp >>= 1u64
+    }
+    result
+}
+
+fn gf_inv(a: u8) -> u8 {
+    if (a == 0u8) {
+        return 0u8
+    }
+    bloodshot.qr.gf_pow(a, 254u64)
+}
+
+fn gf_div(a: u8, b: u8) -> u8 {
+    if (b == 0u8) {
+        return 0u8
+    }
+    bloodshot.qr.gf_mul(a, bloodshot.qr.gf_inv(b))
+}
+
+fn rs_decode(mut msg: Vec<u8>, ec_len: u64) -> bool {
+    let n = msg.len()
+    if (ec_len == 0u64 || ec_len >= n) {
+        return false
+    }
+    let syn: Vec<u8> = Vec.filled(ec_len, 0u8)
+    let nonzero = false
+    for i in 0..ec_len {
+        let x = bloodshot.qr.gf_pow(2u8, i)
+        let s = 0u8
+        for c in msg {
+            s = bloodshot.qr.gf_mul(s, x) ^ c
+        }
+        syn[i] = s
+        if (s != 0u8) {
+            nonzero = true
+        }
+    }
+    if (!nonzero) {
+        return true
+    }
+    let c: Vec<u8> = Vec.filled(ec_len + 1u64, 0u8)
+    let b: Vec<u8> = Vec.filled(ec_len + 1u64, 0u8)
+    c[0u64] = 1u8
+    b[0u64] = 1u8
+    let l = 0u64
+    let m = 1u64
+    let bb = 1u8
+    let step = 0u64
+    while (step < ec_len) {
+        let d = syn[step]
+        let i = 1u64
+        while (i <= l) {
+            d ^= bloodshot.qr.gf_mul(c[i], syn[step - i])
+            i += 1u64
+        }
+        if (d == 0u8) {
+            m += 1u64
+        } else {
+            let t = c.clone()
+            let coef = bloodshot.qr.gf_div(d, bb)
+            let j = 0u64
+            while (j + m <= ec_len) {
+                c[j + m] ^= bloodshot.qr.gf_mul(coef, b[j])
+                j += 1u64
+            }
+            if (2u64 * l <= step) {
+                l = step + 1u64 - l
+                b = t
+                bb = d
+                m = 1u64
+            } else {
+                m += 1u64
+            }
+        }
+        step += 1u64
+    }
+    if (l == 0u64 || l > ec_len / 2u64) {
+        return false
+    }
+    let positions: Vec<u64> = []
+    let locs: Vec<u8> = []
+    let pos = 0u64
+    while (pos < n) {
+        let loc_exp = n - 1u64 - pos
+        let xj = bloodshot.qr.gf_pow(2u8, loc_exp)
+        let x_inv = bloodshot.qr.gf_inv(xj)
+        let eval = 0u8
+        let power = 1u8
+        let k = 0u64
+        while (k <= l) {
+            eval ^= bloodshot.qr.gf_mul(c[k], power)
+            power = bloodshot.qr.gf_mul(power, x_inv)
+            k += 1u64
+        }
+        if (eval == 0u8) {
+            positions.push(pos)
+            locs.push(xj)
+        }
+        pos += 1u64
+    }
+    if (positions.len() != l) {
+        return false
+    }
+    let t = l
+    let cols = t + 1u64
+    let mat: Vec<u8> = Vec.filled(t * cols, 0u8)
+    for j in 0..t {
+        let xj = locs[j]
+        let power = 1u8
+        for i in 0..t {
+            mat[i * cols + j] = power
+            power = bloodshot.qr.gf_mul(power, xj)
+        }
+    }
+    for i in 0..t {
+        mat[i * cols + t] = syn[i]
+    }
+    for col in 0..t {
+        let pivot = col
+        while (pivot < t && mat[pivot * cols + col] == 0u8) {
+            pivot += 1u64
+        }
+        if (pivot == t) {
+            return false
+        }
+        if (pivot != col) {
+            for j in 0..cols {
+                let tmp = mat[col * cols + j]
+                mat[col * cols + j] = mat[pivot * cols + j]
+                mat[pivot * cols + j] = tmp
+            }
+        }
+        let inv = bloodshot.qr.gf_inv(mat[col * cols + col])
+        for j in col..cols {
+            mat[col * cols + j] = bloodshot.qr.gf_mul(mat[col * cols + j], inv)
+        }
+        for r in 0..t {
+            if (r == col) {
+                continue
+            }
+            let factor = mat[r * cols + col]
+            if (factor == 0u8) {
+                continue
+            }
+            for j in col..cols {
+                mat[r * cols + j] ^= bloodshot.qr.gf_mul(factor, mat[col * cols + j])
+            }
+        }
+    }
+    for j in 0..t {
+        let mag = mat[j * cols + t]
+        msg[positions[j]] ^= mag
+    }
+    // Verify corrected syndromes.
+    for i in 0..ec_len {
+        let x = bloodshot.qr.gf_pow(2u8, i)
+        let s = 0u8
+        for cw in msg {
+            s = bloodshot.qr.gf_mul(s, x) ^ cw
+        }
+        if (s != 0u8) {
+            return false
+        }
+    }
+    true
+}
+
+fn correct_codewords(raw: Vec<u8>, version: u64, ecl: u64) -> Option<Vec<u8>> {
+    let ec = bloodshot.qr.ecc_per_block(ecl, version)
+    let blocks = bloodshot.qr.block_count(ecl, version)
+    if (ec == 0u64 || blocks == 0u64) {
+        return .None
+    }
+    let total = raw.len()
+    if (ec * blocks >= total) {
+        return .None
+    }
+    let data_cw = total - ec * blocks
+    let short_len = data_cw / blocks
+    let long_count = data_cw % blocks
+    let short_count = blocks - long_count
+    let max_len = if (long_count > 0u64) { short_len + 1u64 } else { short_len }
+    let msgs: Vec<Vec<u8>> = []
+    for b in 0..blocks {
+        let dlen = if (b < short_count) { short_len } else { short_len + 1u64 }
+        msgs.push(Vec.filled(dlen, 0u8))
+    }
+    let pos = 0u64
+    for i in 0..max_len {
+        for b in 0..blocks {
+            if (i < msgs[b].len()) {
+                msgs[b][i] = raw[pos]
+                pos += 1u64
+            }
+        }
+    }
+    for i in 0..ec {
+        for b in 0..blocks {
+            msgs[b].push(raw[pos])
+            pos += 1u64
+        }
+    }
+    let out: Vec<u8> = []
+    for b in 0..blocks {
+        let dlen = if (b < short_count) { short_len } else { short_len + 1u64 }
+        if (!bloodshot.qr.rs_decode(mut msgs[b], ec)) {
+            return .None
+        }
+        for i in 0..dlen {
+            out.push(msgs[b][i])
+        }
+    }
+    .Some(out)
+}
+
+fn read_bits(data: [u8], pos: u64, count: u64) -> (u64, u64) {
+    let value = 0u64
+    let i = 0u64
+    while (i < count) {
+        let bit_index = pos + i
+        let byte_ix = bit_index / 8u64
+        let byte = if (byte_ix < data.len()) { data[byte_ix] } else { 0u8 }
+        let shift = (7u64 - (bit_index % 8u64)).to_u8()
+        let bit = (byte >> shift) & 1u8
+        value = (value << 1u64) | bit.to_u64()
+        i += 1u64
+    }
+    (value, pos + count)
+}
+
+fn push_digits(mut out: Vec<u8>, value: u64, digits: u64) {
+    if (digits == 3u64) {
+        out.push(48u8 + (value / 100u64).to_u8())
+        out.push(48u8 + ((value / 10u64) % 10u64).to_u8())
+        out.push(48u8 + (value % 10u64).to_u8())
+    } else if (digits == 2u64) {
+        out.push(48u8 + (value / 10u64).to_u8())
+        out.push(48u8 + (value % 10u64).to_u8())
+    } else {
+        out.push(48u8 + value.to_u8())
+    }
+}
+
+fn char_at(text: str, ix: u64) -> u8 {
+    text.byte(ix)
+}
+
+fn parse_numeric(data: [u8], pos: u64, count: u64, mut out: Vec<u8>) -> Option<u64> {
+    let remaining = count
+    let p = pos
+    while (remaining >= 3u64) {
+        if (p + 10u64 > data.len() * 8u64) {
+            return .None
+        }
+        let (v, p2) = bloodshot.qr.read_bits(data, p, 10u64)
+        if (v > 999u64) {
+            return .None
+        }
+        bloodshot.qr.push_digits(mut out, v, 3u64)
+        p = p2
+        remaining -= 3u64
+    }
+    if (remaining == 2u64) {
+        if (p + 7u64 > data.len() * 8u64) {
+            return .None
+        }
+        let (v, p2) = bloodshot.qr.read_bits(data, p, 7u64)
+        if (v > 99u64) {
+            return .None
+        }
+        bloodshot.qr.push_digits(mut out, v, 2u64)
+        p = p2
+    } else if (remaining == 1u64) {
+        if (p + 4u64 > data.len() * 8u64) {
+            return .None
+        }
+        let (v, p2) = bloodshot.qr.read_bits(data, p, 4u64)
+        if (v > 9u64) {
+            return .None
+        }
+        bloodshot.qr.push_digits(mut out, v, 1u64)
+        p = p2
+    }
+    .Some(p)
+}
+
+fn parse_alphanum(data: [u8], pos: u64, count: u64, mut out: Vec<u8>) -> Option<u64> {
+    let remaining = count
+    let p = pos
+    while (remaining >= 2u64) {
+        if (p + 11u64 > data.len() * 8u64) {
+            return .None
+        }
+        let (v, p2) = bloodshot.qr.read_bits(data, p, 11u64)
+        if (v >= 45u64 * 45u64) {
+            return .None
+        }
+        out.push(bloodshot.qr.char_at(ALPHANUM, v / 45u64))
+        out.push(bloodshot.qr.char_at(ALPHANUM, v % 45u64))
+        p = p2
+        remaining -= 2u64
+    }
+    if (remaining == 1u64) {
+        if (p + 6u64 > data.len() * 8u64) {
+            return .None
+        }
+        let (v, p2) = bloodshot.qr.read_bits(data, p, 6u64)
+        if (v >= 45u64) {
+            return .None
+        }
+        out.push(bloodshot.qr.char_at(ALPHANUM, v))
+        p = p2
+    }
+    .Some(p)
+}
+
+fn latin1_to_utf8(bytes: [u8]) -> str {
+    let out: Vec<u8> = Vec.with_capacity(bytes.len() * 2u64)
+    for b in bytes {
+        if (b < 0x80u8) {
+            out.push(b)
+        } else {
+            out.push(0xc0u8 | (b >> 6u8))
+            out.push(0x80u8 | (b & 0x3fu8))
+        }
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+fn bytes_to_text(bytes: [u8]) -> str {
+    try {
+        std.text.from_utf8_slice(bytes)?
+    } catch {
+        std.Malformed { .. } => bloodshot.qr.latin1_to_utf8(bytes)
+    }
+}
+
+fn parse_segments(data: Vec<u8>, version: u64) -> Option<str> {
+    let total_bits = data.len() * 8u64
+    let out: Vec<u8> = []
+    let pos = 0u64
+    let small = version <= 9u64
+    let mid = version <= 26u64
+    let num_bits = if (small) { 10u64 } else if (mid) { 12u64 } else { 14u64 }
+    let alpha_bits = if (small) { 9u64 } else if (mid) { 11u64 } else { 13u64 }
+    let byte_bits = if (small) { 8u64 } else { 16u64 }
+    while (pos + 4u64 <= total_bits) {
+        let (mode, p1) = bloodshot.qr.read_bits(data, pos, 4u64)
+        pos = p1
+        if (mode == 0u64) {
+            break
+        }
+        if (mode == 1u64) {
+            if (pos + num_bits > total_bits) {
+                return .None
+            }
+            let (count, p2) = bloodshot.qr.read_bits(data, pos, num_bits)
+            pos = p2
+            let .Some(p3) = bloodshot.qr.parse_numeric(data, pos, count, mut out) else {
+                return .None
+            }
+            pos = p3
+        } else if (mode == 2u64) {
+            if (pos + alpha_bits > total_bits) {
+                return .None
+            }
+            let (count, p2) = bloodshot.qr.read_bits(data, pos, alpha_bits)
+            pos = p2
+            let .Some(p3) = bloodshot.qr.parse_alphanum(data, pos, count, mut out) else {
+                return .None
+            }
+            pos = p3
+        } else if (mode == 4u64) {
+            if (pos + byte_bits > total_bits) {
+                return .None
+            }
+            let (count, p2) = bloodshot.qr.read_bits(data, pos, byte_bits)
+            pos = p2
+            if (pos + count * 8u64 > total_bits) {
+                return .None
+            }
+            let i = 0u64
+            while (i < count) {
+                let (b, p3) = bloodshot.qr.read_bits(data, pos, 8u64)
+                out.push(b.to_u8())
+                pos = p3
+                i += 1u64
+            }
+        } else if (mode == 3u64) {
+            // Structured append header: skip 16 bits and continue.
+            if (pos + 16u64 > total_bits) {
+                return .None
+            }
+            pos += 16u64
+        } else if (mode == 7u64) {
+            // ECI designator: consume its variable-length assignment number.
+            if (pos + 8u64 > total_bits) {
+                return .None
+            }
+            let (b0, p2) = bloodshot.qr.read_bits(data, pos, 8u64)
+            pos = p2
+            if ((b0 & 0x80u64) == 0u64) {
+                // Already consumed the full byte.
+            } else if ((b0 & 0xc0u64) == 0x80u64) {
+                if (pos + 8u64 > total_bits) {
+                    return .None
+                }
+                pos += 8u64
+            } else {
+                if (pos + 16u64 > total_bits) {
+                    return .None
+                }
+                pos += 16u64
+            }
+        } else if (mode == 5u64 || mode == 9u64) {
+            // FNC1: no payload bits.
+        } else {
+            return .None
+        }
+    }
+    if (out.len() == 0u64) {
+        return .Some("")
+    }
+    .Some(bloodshot.qr.bytes_to_text(out))
+}
+
+fn decode_matrix(mat: [u8], version: u64) -> Option<str> {
+    let dim = version * 4u64 + 17u64
+    let .Some((ecl, mask)) = bloodshot.qr.read_format_bits(mat, dim) else {
+        return .None
+    }
+    let fnm: Vec<u8> = Vec.filled(dim * dim, 0u8)
+    bloodshot.qr.mark_function_modules(mut fnm, dim, version)
+    let raw = bloodshot.qr.read_codewords(mat, fnm, dim, mask)
+    let .Some(corrected) = bloodshot.qr.correct_codewords(raw, version, ecl) else {
+        return .None
+    }
+    bloodshot.qr.parse_segments(corrected, version)
+}
+
+fn decode_candidate(bin: Vec<u8>, w: u64, h: u64, cand: Candidate) -> Option<Result> {
+    let side = std.f32.sqrt(bloodshot.qr.dist_sq(cand.tl, cand.tr))
+    let mod_hint = (cand.tl.module + cand.tr.module + cand.bl.module) / 3.0
+    if (mod_hint <= 0.01) {
+        return .None
+    }
+    let dim_est = std.f32.round(side / mod_hint) + 7.0
+    let ver_est_f = (dim_est - 17.0) / 4.0
+    let ver_est = if (ver_est_f < 1.0) {
+        1u64
+    } else if (ver_est_f > 40.0) {
+        40u64
+    } else {
+        std.f32.round(ver_est_f).to_u64()
+    }
+    let versions: Vec<u64> = []
+    versions.push(ver_est)
+    let off = 1u64
+    while (off <= 3u64) {
+        if (ver_est > off) {
+            versions.push(ver_est - off)
+        }
+        if (ver_est + off <= 40u64) {
+            versions.push(ver_est + off)
+        }
+        off += 1u64
+    }
+    for v in 1..41u64 {
+        let seen = false
+        for existing in versions {
+            if (existing == v) {
+                seen = true
+            }
+        }
+        if (!seen) {
+            versions.push(v)
+        }
+    }
+    for version in versions {
+        let dim = version * 4u64 + 17u64
+        let mat = bloodshot.qr.sample_grid(bin, w, h, cand.tl, cand.tr, cand.bl, dim)
+        if (bloodshot.qr.decode_matrix(mat, version) is .Some(text)) {
+            let br_x = cand.tr.x + cand.bl.x - cand.tl.x
+            let br_y = cand.tr.y + cand.bl.y - cand.tl.y
+            let min_x = minf(minf(cand.tl.x, cand.tr.x), minf(cand.bl.x, br_x))
+            let max_x = maxf(maxf(cand.tl.x, cand.tr.x), maxf(cand.bl.x, br_x))
+            let min_y = minf(minf(cand.tl.y, cand.tr.y), minf(cand.bl.y, br_y))
+            let max_y = maxf(maxf(cand.tl.y, cand.tr.y), maxf(cand.bl.y, br_y))
+            let x0 = if (min_x < 0.0) { 0u64 } else { min_x.to_u64() }
+            let y0 = if (min_y < 0.0) { 0u64 } else { min_y.to_u64() }
+            let x1 = if (max_x > w.to_f32()) { w } else { max_x.to_u64() }
+            let y1 = if (max_y > h.to_f32()) { h } else { max_y.to_u64() }
+            let bw = if (x1 > x0) { x1 - x0 } else { 0u64 }
+            let bh = if (y1 > y0) { y1 - y0 } else { 0u64 }
+            let size = if (bw > bh) { bw } else { bh }
+            return .Some(Result {
+                text
+                kind: bloodshot.qr.classify(text)
+                x: x0
+                y: y0
+                size
+            })
+        }
+    }
+    .None
+}

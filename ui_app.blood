@@ -70,6 +70,12 @@ pub enum Msg {
     RecentRefresh
     ToggleEditSide
     ToggleRecent
+    QrOpenDetails(u64)
+    QrCloseDetails
+    QrCopy(u64)
+    QrOpenLink(u64)
+    QrSaveWifi(u64)
+    QrStep(i64)
 }
 
 pub struct App {
@@ -144,6 +150,15 @@ pub struct App {
     pub edit_open: bool = true
     pub recent_open: bool = true
     pub recent: Vec<bloodshot.ui_app.RecentShot> = []
+    pub qr_codes: Vec<bloodshot.qr.Result> = []
+    pub qr_dialog_open: bool = false
+    pub qr_dialog_ix: u64 = 0u64
+    pub qr_copied: bool = false
+    pub qr_copied_until: u64 = 0u64
+    pub qr_copied_ix: u64 = 0u64
+    pub qr_wifi_saved: bool = false
+    pub qr_wifi_saved_ix: u64 = 0u64
+    pub qr_active_ix: u64 = 0u64
 }
 
 pub const ZOOM_MIN: f32 = 0.25
@@ -503,6 +518,7 @@ fn apply_rotation(mut app: App, r: bloodshot.rotate.Rotation) needs { bloodshot.
     app.notice_kind = 0u64
     app.clipboard_copied = false
     app.clipboard_copied_until = 0u64
+    bloodshot.ui_app.rescan_qr(mut app)
 }
 
 fn rotate_current(mut app: App, r: bloodshot.rotate.Rotation) needs { bloodshot.Host } {
@@ -556,6 +572,26 @@ pub fn commit_text(mut app: App) {
     app.text_input = ""
 }
 
+/// Runs QR detection over the currently loaded screenshot pixels.
+pub fn rescan_qr(mut app: App) {
+    app.qr_codes.clear()
+    app.qr_dialog_open = false
+    app.qr_dialog_ix = 0u64
+    app.qr_copied = false
+    app.qr_copied_until = 0u64
+    app.qr_wifi_saved = false
+    app.qr_wifi_saved_ix = 0u64
+    app.qr_active_ix = 0u64
+    if (app.shot_w < 21u64 || app.shot_h < 21u64) {
+        return
+    }
+    if (app.base_px.len() < app.shot_w * app.shot_h * 4u64) {
+        return
+    }
+    let found = bloodshot.qr.detect_pixels(app.base_px, app.shot_w, app.shot_h)
+    app.qr_codes = move found
+}
+
 fn show_capture(mut app: App, move img: bloodshot.model.RawImage, path: str, format: bloodshot.model.ImageFormat, bytes: u64, open_page: Page) needs { bloodshot.Host, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     app.shot_path = path.clone()
     app.shot_format = format
@@ -584,6 +620,7 @@ fn show_capture(mut app: App, move img: bloodshot.model.RawImage, path: str, for
     app.color_picker_open = false
     app.clipboard_copied = false
     app.clipboard_copied_until = 0u64
+    bloodshot.ui_app.rescan_qr(mut app)
     app.page = open_page
     bloodshot.ui_app.refresh_recent(mut app)
 }
@@ -686,6 +723,14 @@ fn clear_current(mut app: App) needs { bloodshot.Host } {
     app.color_picker_open = false
     app.clipboard_copied = false
     app.clipboard_copied_until = 0u64
+    app.qr_codes.clear()
+    app.qr_dialog_open = false
+    app.qr_dialog_ix = 0u64
+    app.qr_copied = false
+    app.qr_copied_until = 0u64
+    app.qr_wifi_saved = false
+    app.qr_wifi_saved_ix = 0u64
+    app.qr_active_ix = 0u64
 }
 
 /// Deletes the screenshot currently open in the viewer or editor.
@@ -911,6 +956,7 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Nav(ix) => {
             bloodshot.ui_app.commit_text(mut app)
             bloodshot.ui_app.clear_notice(mut app)
+            app.qr_dialog_open = false
             if (ix == 0u64) {
                 app.page = Page.Viewer
                 bloodshot.ui_app.refresh_recent(mut app)
@@ -922,6 +968,7 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .PageSettings => {
             bloodshot.ui_app.commit_text(mut app)
+            app.qr_dialog_open = false
             app.page = Page.Settings
         }
         .Take(mode) => {
@@ -1290,6 +1337,82 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .ToggleRecent => {
             app.recent_open = !app.recent_open
         }
+        .QrOpenDetails(ix) => {
+            if (ix < app.qr_codes.len()) {
+                app.qr_dialog_ix = ix
+                app.qr_dialog_open = true
+                app.qr_copied = false
+                app.qr_copied_until = 0u64
+            }
+        }
+        .QrCloseDetails => {
+            app.qr_dialog_open = false
+            app.qr_copied = false
+            app.qr_copied_until = 0u64
+        }
+        .QrCopy(ix) => {
+            if (ix < app.qr_codes.len()) {
+                let kind = app.qr_codes[ix].kind
+                let text = if (kind is bloodshot.qr.PayloadKind.Link) {
+                    bloodshot.qr.link_href(app.qr_codes[ix].text)
+                } else {
+                    app.qr_codes[ix].text.clone()
+                }
+                if (bloodshot.capture.copy_text_to_clipboard(text)) {
+                    app.qr_copied = true
+                    app.qr_copied_ix = ix
+                    app.qr_copied_until = std.sys.Clock.now() + bloodshot.ui_app.CLIPBOARD_CHECK_DURATION_NS
+                    bloodshot.ui_app.set_notice(mut app, 1u64, "QR content copied to clipboard")
+                } else {
+                    bloodshot.ui_app.set_notice(mut app, 2u64, "Could not copy QR content to clipboard")
+                }
+            }
+        }
+        .QrOpenLink(ix) => {
+            if (ix < app.qr_codes.len()) {
+                let kind = app.qr_codes[ix].kind
+                if (kind is bloodshot.qr.PayloadKind.Link) {
+                    let href = bloodshot.qr.link_href(app.qr_codes[ix].text)
+                    bloodshot.capture.open_link(href)
+                }
+            }
+        }
+        .QrSaveWifi(ix) => {
+            if (ix < app.qr_codes.len()) {
+                let kind = app.qr_codes[ix].kind
+                if (kind is bloodshot.qr.PayloadKind.Wifi) {
+                    let .Some(cfg) = bloodshot.qr.parse_wifi(app.qr_codes[ix].text) else {
+                        bloodshot.ui_app.set_notice(mut app, 2u64, "Could not read Wi-Fi QR payload")
+                        return move cmds
+                    }
+                    let code = bloodshot.qr.WifiAuth.code(cfg.auth)
+                    let status = bloodshot.capture.save_wifi_profile(cfg.ssid, cfg.password, code, cfg.hidden)
+                    if (status == 0u64) {
+                        app.qr_wifi_saved = true
+                        app.qr_wifi_saved_ix = ix
+                        let note = "Saved Wi-Fi profile \"${cfg.ssid}\""
+                        bloodshot.ui_app.set_notice(mut app, 1u64, note)
+                    } else if (status == 2u64) {
+                        bloodshot.ui_app.set_notice(mut app, 2u64, "Could not save Wi-Fi profile: nmcli is not available")
+                    } else if (status == 4u64) {
+                        bloodshot.ui_app.set_notice(mut app, 2u64, "Could not save Wi-Fi profile: nmcli timed out")
+                    } else {
+                        let note = "Could not save Wi-Fi profile \"${cfg.ssid}\""
+                        bloodshot.ui_app.set_notice(mut app, 2u64, note)
+                    }
+                }
+            }
+        }
+        .QrStep(delta) => {
+            let n = app.qr_codes.len()
+            if (n > 0u64) {
+                let cur = if (app.qr_active_ix < n) { app.qr_active_ix.to_i64() } else { 0i64 }
+                let next = cur + delta
+                if (next >= 0i64 && next < n.to_i64()) {
+                    app.qr_active_ix = next.to_u64()
+                }
+            }
+        }
     }
     move cmds
 }
@@ -1358,6 +1481,11 @@ pub fn poll_host(mut app: App) -> bool needs { std.sys.Host, std.sys.Fs, std.sys
     if (app.clipboard_copied && std.sys.Clock.now() >= app.clipboard_copied_until) {
         app.clipboard_copied = false
         app.clipboard_copied_until = 0u64
+        notice_changed = true
+    }
+    if (app.qr_copied && std.sys.Clock.now() >= app.qr_copied_until) {
+        app.qr_copied = false
+        app.qr_copied_until = 0u64
         notice_changed = true
     }
     let ev = bloodshot.Host.poll_event()

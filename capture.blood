@@ -190,6 +190,23 @@ pub fn copy_to_clipboard(img: bloodshot.model.RawImage) -> bool needs { bloodsho
     bloodshot.Host.clipboard_set(png) == 1u64
 }
 
+/// Copy plain UTF-8 text to the X11 clipboard.
+pub fn copy_text_to_clipboard(text: str) -> bool needs { bloodshot.Host } {
+    bloodshot.Host.clipboard_set_text(std.bytes.of_str(text)) == 1u64
+}
+
+/// Open a validated web or mail link with the desktop's default handler.
+pub fn open_link(url: str) needs { bloodshot.Host } {
+    bloodshot.Host.open_url(std.bytes.of_str(url))
+}
+
+/// Save a Wi-Fi connection profile through NetworkManager (`nmcli`).
+/// Returns 0 on success, 2 when nmcli is unavailable, 3 on nmcli failure, 4 on timeout.
+pub fn save_wifi_profile(ssid: str, password: str, auth: u64, hidden: bool) -> u64 needs { bloodshot.Host } {
+    let h = if (hidden) { 1u64 } else { 0u64 }
+    bloodshot.Host.wifi_save(std.bytes.of_str(ssid), std.bytes.of_str(password), auth, h)
+}
+
 /// Flatten `ops` onto `base` through the host's Cairo renderer.
 pub fn compose_markup(runtime_dir: str, font_path: str, base: bloodshot.model.RawImage, ops: [bloodshot.markup.Op]) -> Option<bloodshot.model.RawImage> needs { std.sys.Fs, bloodshot.Host } {
     std.sys.Fs.make_dir_all(runtime_dir) catch { std.sys.IoError { .. } => return .None }

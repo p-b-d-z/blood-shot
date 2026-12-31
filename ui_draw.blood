@@ -8,13 +8,13 @@ const RAIL_W: f32 = 60.0
 const THUMB_BOX_W: f32 = 56.0
 const THUMB_BOX_H: f32 = 38.0
 const TOPBAR_H: f32 = 72.0
-const NOTICE_H: f32 = 58.0
 const WHEEL_SIZE: f32 = 180.0
 const WHEEL_RADIUS: f32 = 80.0
 const WHEEL_WEDGES: u64 = 72u64
 const VALUE_BAR_W: f32 = 288.0
 const VALUE_BAR_H: f32 = 20.0
 const TAU_F32: f32 = 6.2831855
+const QR_ROW_H: f32 = 76.0
 
 // ── palette ──────────────────────────────────────────────────────────────────
 
@@ -148,6 +148,10 @@ fn action_button_sized(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, label: st
 }
 
 fn action_icon_button(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, icon: ui.ImageId, disabled: bool, move msg: bloodshot.ui_app.Msg) {
+    action_icon_button_sized(mut v, key, icon, disabled, 0.0, move msg)
+}
+
+fn action_icon_button_sized(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, icon: ui.ImageId, disabled: bool, size: f32, move msg: bloodshot.ui_app.Msg) {
     let st = v.style(ui.Style {
         bg: .Some(c_surface2())
         hover_bg: .Some(c_surface3())
@@ -155,14 +159,20 @@ fn action_icon_button(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, icon: ui.I
         radius: 9.0
         border_w: 1.0
         border: .Some(c_border())
-        pad: ui.Insets.xy(10.0, 8.0)
+        pad: if (size > 0.0) { ui.Insets.zero() } else { ui.Insets.xy(10.0, 8.0) }
         opacity: if (disabled) { 0.42 } else { 1.0 }
     })
-    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: st }) { mut v =>
+    v.row(key, ui.Box {
+        w: if (size > 0.0) { .Fixed { pt: size } } else { .Hug }
+        h: if (size > 0.0) { .Fixed { pt: size } } else { .Hug }
+        align: .Center
+        justify: .Center
+        style: st
+    }) { mut v =>
         if (!disabled) {
             v.on_click(move msg)
         }
-        ico(mut v, "i", icon, 15.0)
+        ico(mut v, "i", icon, if (size > 0.0) { size * 0.46 } else { 15.0 })
     }
 }
 
@@ -284,7 +294,7 @@ fn draw_topbar(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) 
         "Ready when you are - press your hotkey anywhere"
     }
     let vp = v.vp()
-    let fit = bloodshot.ui_draw.fit_scale(app, bloodshot.ui_draw.stage_width(app, vp.w), vp.h - TOPBAR_H - NOTICE_H)
+    let fit = bloodshot.ui_draw.fit_scale(app, bloodshot.ui_draw.stage_width(app, vp.w), vp.h - TOPBAR_H)
     let zoom_pct = bloodshot.ui_app.zoom_label(fit * app.zoom)
     v.col("topbar", ui.Box { w: .Fill, h: .Fixed { pt: TOPBAR_H } }) { mut v =>
         v.row("topbar-row", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(22.0, 0.0) }) { mut v =>
@@ -326,7 +336,6 @@ fn draw_topbar(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) 
 
 fn draw_notice(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
     if (app.notice.is_empty()) {
-        v.spacer("notice-space", .Fill, .Fixed { pt: NOTICE_H })
         return
     }
     let ok = app.notice_kind == 1u64
@@ -335,9 +344,15 @@ fn draw_notice(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) 
     let bd = if (err) { c_accent_border() } else if (ok) { c_green_border() } else { c_border() }
     let fg = if (err) { c_accent2() } else if (ok) { c_green() } else { c_text() }
     let icon = if (err) { app.icons.alert } else if (ok) { app.icons.check } else { app.icons.info }
-    v.col("notice-wrap", ui.Box { w: .Fill, h: .Fixed { pt: NOTICE_H }, pad: ui.Insets.xy(22.0, 9.0) }) { mut v =>
+    let layer_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        bg: .Some(ui.Color.clear())
+        pad: ui.Insets.xy(22.0, 18.0)
+    })
+    v.col("notice-layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, style: layer_st }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(bg), radius: 10.0, border_w: 1.0, border: .Some(bd), pad: ui.Insets.xy(12.0, 8.0) })
-        v.row("notice", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center, style: st }) { mut v =>
+        v.row("notice", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center, style: st }) { mut v =>
             ico(mut v, "icon", icon, 17.0)
             v.text_box("text", app.notice, .Fill, .Hug, v.style(ui.Style { color: .Some(fg), font: fpt(11.8) }))
             v.col("dismiss", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.all(3.0) }) { mut v =>
@@ -888,6 +903,222 @@ fn draw_stage(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, a
     }
 }
 
+// ── QR results ───────────────────────────────────────────────────────────────
+
+fn qr_preview(text: str) -> str {
+    let t = text.trim()
+    let end = try { t.find("\n")? } catch { std.NotFound { .. } => t.len() }
+    let line: view str = t[0u64..end]
+    let max_len = 96u64
+    let cut = if (line.len() > max_len) { line.floor_char_boundary(max_len) } else { line.len() }
+    let out = ""
+    let part: view str = line[0u64..cut]
+    out.push(part)
+    if (cut < line.len()) {
+        out.push("...")
+    }
+    out
+}
+
+pub fn qr_panel_height(app: bloodshot.ui_app.App) -> f32 {
+    if (app.qr_codes.len() == 0u64) {
+        return 0.0
+    }
+    8.0 + QR_ROW_H
+}
+
+fn qr_badge(mut v: ui.View<bloodshot.ui_app.Msg>, app: bloodshot.ui_app.App, key: str, icon: ui.ImageId, size: f32) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_accent_bg())
+        radius: 10.0
+        border_w: 1.0
+        border: .Some(c_accent_border())
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: st }) { mut v =>
+        ico(mut v, "i", icon, size * 0.56)
+    }
+}
+
+fn qr_kicker(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, icon: ui.ImageId, label: str) {
+    v.row("${key}-kick", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+        ico(mut v, "i", icon, 13.0)
+        v.text("l", label, v.style(ui.Style { color: .Some(c_faint()), font: fpt(9.2) }))
+    }
+}
+
+fn qr_link_row(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, key: str, ix: u64) {
+    let raw = app.qr_codes[ix].text
+    let host = bloodshot.qr.link_host(raw)
+    let href = bloodshot.qr.link_href(raw)
+    let copied = app.qr_copied && app.qr_copied_ix == ix
+    bloodshot.ui_draw.qr_badge(mut v, app, "${key}-badge", app.icons.qr, 44.0)
+    v.col("${key}-body", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+        v.row("${key}-host-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            ico(mut v, "i", app.icons.globe, 14.0)
+            v.text_box("${key}-host", bloodshot.util.tail_path(host, 40u64), .Fill, .Hug, v.style(ui.Style { color: .Some(c_text()), font: fpt(15.2) }))
+        }
+        v.text_box("${key}-url", bloodshot.util.tail_path(href, 84u64), .Fill, .Hug, v.style(ui.Style { color: .Some(c_muted()), font: fpt(10.6) }))
+    }
+    action_icon_button_sized(mut v, "${key}-open", app.icons.external, false, 44.0, bloodshot.ui_app.Msg.QrOpenLink(ix))
+    action_icon_button_sized(mut v, "${key}-copy", if copied { app.icons.clipboard_check } else { app.icons.clipboard }, false, 44.0, bloodshot.ui_app.Msg.QrCopy(ix))
+}
+
+fn qr_text_row(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, key: str, ix: u64) {
+    let copied = app.qr_copied && app.qr_copied_ix == ix
+    let preview = bloodshot.ui_draw.qr_preview(app.qr_codes[ix].text)
+    bloodshot.ui_draw.qr_badge(mut v, app, "${key}-badge", app.icons.qr, 38.0)
+    v.col("${key}-body", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+        bloodshot.ui_draw.qr_kicker(mut v, key, app.icons.qr, "QR TEXT")
+        v.text_box("${key}-preview", preview, .Fill, .Hug, v.style(ui.Style { color: .Some(c_text()), font: fpt(13.0) }))
+    }
+    action_button(mut v, "${key}-details", "Details", app.icons.info, 1u64, false, bloodshot.ui_app.Msg.QrOpenDetails(ix))
+    action_icon_button_sized(mut v, "${key}-copy", if copied { app.icons.clipboard_check } else { app.icons.clipboard }, false, 44.0, bloodshot.ui_app.Msg.QrCopy(ix))
+}
+
+fn qr_wifi_row(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, key: str, ix: u64) {
+    let .Some(cfg) = bloodshot.qr.parse_wifi(app.qr_codes[ix].text) else {
+        return
+    }
+    let copied = app.qr_copied && app.qr_copied_ix == ix
+    let saved = app.qr_wifi_saved && app.qr_wifi_saved_ix == ix
+    bloodshot.ui_draw.qr_badge(mut v, app, "${key}-badge", app.icons.wifi, 44.0)
+    v.col("${key}-body", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+        bloodshot.ui_draw.qr_kicker(mut v, key, app.icons.wifi, "WIFI NETWORK")
+        v.text_box("${key}-ssid", bloodshot.util.tail_path(cfg.ssid, 40u64), .Fill, .Hug, v.style(ui.Style { color: .Some(c_text()), font: fpt(15.2) }))
+        v.text_box("${key}-meta", bloodshot.qr.wifi_meta(cfg), .Fill, .Hug, v.style(ui.Style { color: .Some(c_muted()), font: fpt(10.6) }))
+    }
+    action_button(mut v, "${key}-details", "Details", app.icons.info, 1u64, false, bloodshot.ui_app.Msg.QrOpenDetails(ix))
+    let save_label = if saved { "Saved" } else { "Save profile" }
+    let save_icon = if saved { app.icons.check } else { app.icons.wifi }
+    action_button(mut v, "${key}-save", save_label, save_icon, 0u64, saved, bloodshot.ui_app.Msg.QrSaveWifi(ix))
+    action_icon_button_sized(mut v, "${key}-copy", if copied { app.icons.clipboard_check } else { app.icons.clipboard }, false, 44.0, bloodshot.ui_app.Msg.QrCopy(ix))
+}
+
+fn draw_qr_panel(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
+    let n = app.qr_codes.len()
+    if (n == 0u64) {
+        return
+    }
+    let ix = if (app.qr_active_ix < n) { app.qr_active_ix } else { 0u64 }
+    let h = bloodshot.ui_draw.qr_panel_height(app)
+    v.col("qr-panel-wrap", ui.Box { w: .Fill, h: .Fixed { pt: h }, pad: ui.Insets.xy(16.0, 4.0) }) { mut v =>
+        let row_st = v.style(ui.Style {
+            bg: .Some(c_surface())
+            radius: 14.0
+            border_w: 1.0
+            border: .Some(c_border())
+            pad: ui.Insets.xy(14.0, 10.0)
+        })
+        v.row("qr-result", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, style: row_st }) { mut v =>
+            if (n > 1u64) {
+                zoom_icon_button(mut v, "qr-prev", app.icons.chevron_left, ix == 0u64, bloodshot.ui_app.Msg.QrStep(-1i64))
+            }
+            let key = "qr-result"
+            let kind = app.qr_codes[ix].kind
+            if (kind is bloodshot.qr.PayloadKind.Link) {
+                bloodshot.ui_draw.qr_link_row(app, mut v, key, ix)
+            } else if (kind is bloodshot.qr.PayloadKind.Wifi) {
+                bloodshot.ui_draw.qr_wifi_row(app, mut v, key, ix)
+            } else {
+                bloodshot.ui_draw.qr_text_row(app, mut v, key, ix)
+            }
+            if (n > 1u64) {
+                zoom_icon_button(mut v, "qr-next", app.icons.chevron_right, ix + 1u64 >= n, bloodshot.ui_app.Msg.QrStep(1i64))
+            }
+        }
+    }
+}
+
+fn draw_qr_dialog(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
+    if (!app.qr_dialog_open || app.qr_dialog_ix >= app.qr_codes.len()) {
+        return
+    }
+    let ix = app.qr_dialog_ix
+    let kind = app.qr_codes[ix].kind
+    let is_link = kind is bloodshot.qr.PayloadKind.Link
+    let is_wifi = kind is bloodshot.qr.PayloadKind.Wifi
+    let payload = app.qr_codes[ix].text
+    let title = if (is_wifi) { "Wi-Fi network details" } else if (is_link) { "QR link details" } else { "QR text details" }
+    let kicker = if (is_wifi) { "WIFI" } else if (is_link) { "LINK" } else { "TEXT" }
+    let copied = app.qr_copied && app.qr_copied_ix == ix
+    let saved = app.qr_wifi_saved && app.qr_wifi_saved_ix == ix
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.58))
+    })
+    v.stack("qr-dialog", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        v.on_click(bloodshot.ui_app.Msg.QrCloseDetails)
+        v.decorative()
+        v.col("qr-dialog-center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let panel_st = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(c_surface())
+                radius: 16.0
+                border_w: 1.0
+                border: .Some(c_border())
+                pad: ui.Insets.all(18.0)
+                shadow_blur: 18.0
+                shadow_dy: 8.0
+                shadow_alpha: 0.35
+            })
+            v.col("qr-dialog-panel", ui.Box { w: .Fixed { pt: 560.0 }, h: .Hug, gap: 12.0, style: panel_st }) { mut v =>
+                v.describe_dialog()
+                v.key(ui.KeyIn.Escape, ui.Mods {}, bloodshot.ui_app.Msg.QrCloseDetails)
+                v.key(ui.KeyIn.Enter, ui.Mods {}, bloodshot.ui_app.Msg.QrCopy(ix))
+                v.row("qr-dialog-head", ui.Box { w: .Fill, gap: 9.0, align: .Center }) { mut v =>
+                    ico(mut v, "i", if (is_wifi) { app.icons.wifi } else { app.icons.qr }, 19.0)
+                    v.text_box("t", title, .Fill, .Hug, v.style(ui.Style { color: .Some(c_text()), font: fpt(16.0) }))
+                    let pill_st = v.style(ui.Style {
+                        bg: .Some(c_accent_bg())
+                        radius: 7.0
+                        border_w: 1.0
+                        border: .Some(c_accent_border())
+                        pad: ui.Insets.xy(8.0, 4.0)
+                    })
+                    v.row("kind", ui.Box { w: .Hug, h: .Hug, style: pill_st }) { mut v =>
+                        v.text("k", kicker, v.style(ui.Style { color: .Some(c_accent2()), font: fpt(9.4) }))
+                    }
+                    zoom_icon_button(mut v, "qr-dialog-close", app.icons.x, false, bloodshot.ui_app.Msg.QrCloseDetails)
+                }
+                hint(mut v, "qr-dialog-sub", "Decoded from the QR code in this screenshot.")
+                let box_st = v.style(ui.Style {
+                    bg: .Some(c_surface2())
+                    radius: 11.0
+                    border_w: 1.0
+                    border: .Some(c_border())
+                    pad: ui.Insets.all(12.0)
+                })
+                v.scroll("qr-dialog-scroll", ui.Box { w: .Fill, h: .Fixed { pt: 220.0 }, gap: 0.0, style: box_st }) { mut v =>
+                    v.text_box("qr-dialog-payload", payload, .Fill, .Hug, v.style(ui.Style {
+                        color: .Some(c_text())
+                        font: fpt(13.0)
+                        text_align: .Some(ui.TextAlign.Left)
+                    }))
+                }
+                v.row("qr-dialog-actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    action_button_sized(mut v, "qr-dialog-dismiss", "Close", ui.ImageId.none(), 1u64, false, .Fill, bloodshot.ui_app.Msg.QrCloseDetails)
+                    if (is_link) {
+                        action_button_sized(mut v, "qr-dialog-open", "Open link", app.icons.external, 1u64, false, .Fill, bloodshot.ui_app.Msg.QrOpenLink(ix))
+                    }
+                    if (is_wifi) {
+                        let save_label = if (saved) { "Saved" } else { "Save profile" }
+                        let save_icon = if (saved) { app.icons.check } else { app.icons.wifi }
+                        action_button_sized(mut v, "qr-dialog-save-wifi", save_label, save_icon, 0u64, saved, .Fill, bloodshot.ui_app.Msg.QrSaveWifi(ix))
+                    }
+                    let copy_label = if (copied) { "Copied" } else { "Clipboard" }
+                    let copy_icon = if (copied) { app.icons.clipboard_check } else { app.icons.clipboard }
+                    let copy_kind = if (is_wifi) { 1u64 } else { 0u64 }
+                    action_button_sized(mut v, "qr-dialog-copy", copy_label, copy_icon, copy_kind, false, .Fill, bloodshot.ui_app.Msg.QrCopy(ix))
+                }
+            }
+        }
+    }
+}
+
 // ── read-only viewer ─────────────────────────────────────────────────────────
 
 fn recent_thumb(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, key: str, shot: bloodshot.ui_app.RecentShot, selected: bool) {
@@ -994,10 +1225,11 @@ fn draw_recent_sidebar(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_ap
 fn draw_view_only(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
     let vp = v.vp()
     let area_w = bloodshot.ui_draw.stage_width(app, vp.w)
-    let area_h = vp.h - TOPBAR_H - NOTICE_H
+    let qr_h = bloodshot.ui_draw.qr_panel_height(app)
+    let area_h = vp.h - TOPBAR_H - qr_h
     v.row("viewer-row", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
         v.col("viewer-main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-            bloodshot.ui_draw.draw_notice(app, mut v)
+            bloodshot.ui_draw.draw_qr_panel(app, mut v)
             if (app.shot_w == 0u64 || app.image_id.is_none()) {
                 v.col("viewer-empty", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     bloodshot.ui_draw.draw_empty(app, mut v)
@@ -1389,10 +1621,9 @@ fn draw_viewer(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) 
     let vp = v.vp()
     let has_shot = app.shot_w > 0u64 && !app.image_id.is_none()
     let area_w = bloodshot.ui_draw.stage_width(app, vp.w)
-    let area_h = vp.h - TOPBAR_H - NOTICE_H
+    let area_h = vp.h - TOPBAR_H
     v.row("viewer-row", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
         v.col("edit-main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-            bloodshot.ui_draw.draw_notice(app, mut v)
             if (!has_shot) {
                 bloodshot.ui_draw.draw_empty(app, mut v)
             } else {
@@ -1648,7 +1879,7 @@ fn draw_color_picker(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.
 pub fn draw_app(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
     let root = v.style(ui.Style { bg: .Some(c_bg()) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
-        if (!app.color_picker_open) {
+        if (!app.color_picker_open && !app.qr_dialog_open) {
             v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.Save)
             v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true }, bloodshot.ui_app.Msg.Undo)
             v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, bloodshot.ui_app.Msg.Redo)
@@ -1673,17 +1904,22 @@ pub fn draw_app(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>)
         }
         v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
             bloodshot.ui_draw.draw_sidebar(app, mut v)
-            v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-                bloodshot.ui_draw.draw_topbar(app, mut v)
-                if (app.page is bloodshot.ui_app.Page.Settings) {
-                    bloodshot.ui_draw.draw_notice(app, mut v)
-                    bloodshot.ui_draw.draw_settings(app, mut v)
-                } else if (app.page is bloodshot.ui_app.Page.Edit) {
-                    bloodshot.ui_draw.draw_viewer(app, mut v)
-                } else {
-                    bloodshot.ui_draw.draw_view_only(app, mut v)
+            v.stack("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                v.col("main-content", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                    bloodshot.ui_draw.draw_topbar(app, mut v)
+                    if (app.page is bloodshot.ui_app.Page.Settings) {
+                        bloodshot.ui_draw.draw_settings(app, mut v)
+                    } else if (app.page is bloodshot.ui_app.Page.Edit) {
+                        bloodshot.ui_draw.draw_viewer(app, mut v)
+                    } else {
+                        bloodshot.ui_draw.draw_view_only(app, mut v)
+                    }
                 }
+                bloodshot.ui_draw.draw_notice(app, mut v)
             }
+        }
+        if (app.qr_dialog_open) {
+            bloodshot.ui_draw.draw_qr_dialog(app, mut v)
         }
         if (app.color_picker_open) {
             bloodshot.ui_draw.draw_color_picker(app, mut v)

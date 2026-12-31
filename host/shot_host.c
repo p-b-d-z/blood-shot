@@ -14,6 +14,7 @@
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,6 +26,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <xcb/randr.h>
@@ -129,6 +131,8 @@ typedef struct {
 static uint8_t *g_clip_data;
 static size_t g_clip_len;
 static uint64_t g_clip_gen;
+// 1 = PNG image, 2 = UTF-8 text
+static uint64_t g_clip_kind;
 
 static void clip_notify(xcb_connection_t *c, const xcb_selection_request_event_t *e, xcb_atom_t property) {
     xcb_selection_notify_event_t n;
@@ -152,20 +156,24 @@ static void *clipboard_thread_main(void *arg) {
     xcb_connection_t *c = NULL;
     xcb_window_t win = 0u;
     xcb_atom_t a_clipboard = 0u, a_targets = 0u, a_png = 0u, a_incr = 0u;
+    xcb_atom_t a_utf8 = 0u, a_string = 0u, a_text = 0u, a_text_plain = 0u, a_text_utf8 = 0u;
     uint8_t *data = NULL;
     size_t data_len = 0u;
+    uint64_t data_kind = 0u;
     ClipIncr incr;
     memset(&incr, 0, sizeof(incr));
 
     for (;;) {
         uint8_t *next = NULL;
         size_t next_len = 0u;
+        uint64_t next_kind = 0u;
         for (;;) {
             pthread_mutex_lock(&g.mu);
             bool stop = g.shutdown;
             if (!stop && g_clip_gen != served_gen && g_clip_data && g_clip_len > 0u) {
                 served_gen = g_clip_gen;
                 next_len = g_clip_len;
+                next_kind = g_clip_kind;
                 next = malloc(next_len);
                 if (next) memcpy(next, g_clip_data, next_len);
             }
@@ -177,6 +185,7 @@ static void *clipboard_thread_main(void *arg) {
         free(data);
         data = next;
         data_len = next_len;
+        data_kind = next_kind;
 
         if (!c) {
             c = xcb_connect(NULL, NULL);
@@ -195,6 +204,11 @@ static void *clipboard_thread_main(void *arg) {
             a_targets = intern_atom_c(c, "TARGETS");
             a_png = intern_atom_c(c, "image/png");
             a_incr = intern_atom_c(c, "INCR");
+            a_utf8 = intern_atom_c(c, "UTF8_STRING");
+            a_string = intern_atom_c(c, "STRING");
+            a_text = intern_atom_c(c, "TEXT");
+            a_text_plain = intern_atom_c(c, "text/plain");
+            a_text_utf8 = intern_atom_c(c, "text/plain;charset=utf-8");
         }
         xcb_set_selection_owner(c, win, a_clipboard, XCB_CURRENT_TIME);
         xcb_flush(c);
@@ -208,11 +222,24 @@ static void *clipboard_thread_main(void *arg) {
                 if (kind == XCB_SELECTION_REQUEST) {
                     xcb_selection_request_event_t *req = (xcb_selection_request_event_t *)ev;
                     xcb_atom_t prop = req->property != XCB_NONE ? req->property : req->target;
+                    xcb_atom_t text_target = XCB_NONE;
+                    if (req->target == a_utf8 || req->target == a_string || req->target == a_text ||
+                        req->target == a_text_plain || req->target == a_text_utf8) {
+                        text_target = req->target;
+                    }
                     if (req->selection == a_clipboard && req->target == a_targets) {
-                        uint32_t atoms[2] = { (uint32_t)a_targets, (uint32_t)a_png };
-                        xcb_change_property(c, XCB_PROP_MODE_REPLACE, req->requestor, prop, XCB_ATOM_ATOM, 32, 2, atoms);
+                        if (data_kind == 2u) {
+                            uint32_t atoms[6] = {
+                                (uint32_t)a_targets, (uint32_t)a_utf8, (uint32_t)a_string,
+                                (uint32_t)a_text_plain, (uint32_t)a_text_utf8, (uint32_t)a_text,
+                            };
+                            xcb_change_property(c, XCB_PROP_MODE_REPLACE, req->requestor, prop, XCB_ATOM_ATOM, 32, 6, atoms);
+                        } else {
+                            uint32_t atoms[2] = { (uint32_t)a_targets, (uint32_t)a_png };
+                            xcb_change_property(c, XCB_PROP_MODE_REPLACE, req->requestor, prop, XCB_ATOM_ATOM, 32, 2, atoms);
+                        }
                         clip_notify(c, req, prop);
-                    } else if (req->selection == a_clipboard && req->target == a_png) {
+                    } else if (req->selection == a_clipboard && data_kind == 1u && req->target == a_png) {
                         uint32_t max_req = xcb_get_maximum_request_length(c) * 4u;
                         size_t limit = max_req > 2048u ? (size_t)max_req - 1024u : 1024u;
                         if (data_len <= limit) {
@@ -226,6 +253,22 @@ static void *clipboard_thread_main(void *arg) {
                             incr.requestor = req->requestor;
                             incr.property = prop;
                             incr.type = a_png;
+                            incr.offset = 0u;
+                        }
+                    } else if (req->selection == a_clipboard && data_kind == 2u && text_target != XCB_NONE) {
+                        uint32_t max_req = xcb_get_maximum_request_length(c) * 4u;
+                        size_t limit = max_req > 2048u ? (size_t)max_req - 1024u : 1024u;
+                        if (data_len <= limit) {
+                            xcb_change_property(c, XCB_PROP_MODE_REPLACE, req->requestor, prop, text_target, 8, (uint32_t)data_len, data);
+                            clip_notify(c, req, prop);
+                        } else {
+                            uint32_t size32 = data_len > 0xffffffffu ? 0xffffffffu : (uint32_t)data_len;
+                            xcb_change_property(c, XCB_PROP_MODE_REPLACE, req->requestor, prop, a_incr, 32, 1, &size32);
+                            clip_notify(c, req, prop);
+                            incr.active = true;
+                            incr.requestor = req->requestor;
+                            incr.property = prop;
+                            incr.type = text_target;
                             incr.offset = 0u;
                         }
                     } else {
@@ -279,18 +322,27 @@ done:
     return NULL;
 }
 
-uint64_t bloodshot_host_clipboard_set(const uint8_t *png, size_t len) {
-    if (!png || len == 0u) return 0u;
+static uint64_t clipboard_store(const uint8_t *data, size_t len, uint64_t kind) {
+    if (!data || len == 0u) return 0u;
     uint8_t *copy = malloc(len);
     if (!copy) return 0u;
-    memcpy(copy, png, len);
+    memcpy(copy, data, len);
     pthread_mutex_lock(&g.mu);
     free(g_clip_data);
     g_clip_data = copy;
     g_clip_len = len;
+    g_clip_kind = kind;
     g_clip_gen++;
     pthread_mutex_unlock(&g.mu);
     return 1u;
+}
+
+uint64_t bloodshot_host_clipboard_set(const uint8_t *png, size_t len) {
+    return clipboard_store(png, len, 1u);
+}
+
+uint64_t bloodshot_host_clipboard_set_text(const uint8_t *text, size_t len) {
+    return clipboard_store(text, len, 2u);
 }
 
 // ---------------------------------------------------------------- small helpers
@@ -3374,6 +3426,123 @@ void bloodshot_host_show(uint64_t activate) {
 void bloodshot_host_hide(void) {
     if (g.host == 0u) return;
     blood_ui_set_visible(g.host, 0u);
+}
+
+uint64_t bloodshot_host_wifi_save(const uint8_t *ssid, size_t ssid_len, const uint8_t *password, size_t password_len, uint64_t auth, uint64_t hidden) {
+    if (!ssid || ssid_len == 0u || memchr(ssid, 0, ssid_len) != NULL) return 1u;
+    if (password && memchr(password, 0, password_len) != NULL) return 1u;
+    char *s = slice_dup(ssid, ssid_len);
+    char *p = slice_dup(password, password_len);
+    if (!s || !p || !s[0]) {
+        free(s);
+        free(p);
+        return 1u;
+    }
+    const char *argv[40];
+    int n = 0;
+    argv[n++] = "nmcli";
+    argv[n++] = "--wait";
+    argv[n++] = "15";
+    argv[n++] = "connection";
+    argv[n++] = "add";
+    argv[n++] = "type";
+    argv[n++] = "wifi";
+    argv[n++] = "con-name";
+    argv[n++] = s;
+    argv[n++] = "ssid";
+    argv[n++] = s;
+    bool extra = false;
+    if (auth == 1u) {
+        argv[n++] = "--";
+        argv[n++] = "wifi-sec.key-mgmt";
+        argv[n++] = "none";
+        argv[n++] = "wifi-sec.wep-key-type";
+        size_t plen = strlen(p);
+        bool looks_hex = (plen == 10u || plen == 26u) && strspn(p, "0123456789abcdefABCDEF") == plen;
+        argv[n++] = looks_hex ? "1" : "2";
+        argv[n++] = "wifi-sec.wep-key0";
+        argv[n++] = p;
+        extra = true;
+    } else if (auth == 2u) {
+        argv[n++] = "--";
+        argv[n++] = "wifi-sec.key-mgmt";
+        argv[n++] = "wpa-psk";
+        argv[n++] = "wifi-sec.psk";
+        argv[n++] = p;
+        extra = true;
+    } else if (auth == 3u) {
+        argv[n++] = "--";
+        argv[n++] = "wifi-sec.key-mgmt";
+        argv[n++] = "sae";
+        argv[n++] = "wifi-sec.psk";
+        argv[n++] = p;
+        extra = true;
+    }
+    if (hidden != 0u) {
+        if (!extra) {
+            argv[n++] = "--";
+            extra = true;
+        }
+        argv[n++] = "802-11-wireless.hidden";
+        argv[n++] = "yes";
+    }
+    argv[n] = NULL;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        free(s);
+        free(p);
+        return 4u;
+    }
+    if (pid == 0) {
+        setsid();
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, 0);
+            dup2(devnull, 1);
+            dup2(devnull, 2);
+            if (devnull > 2) close(devnull);
+        }
+        execvp("nmcli", (char *const *)argv);
+        _exit(127);
+    }
+    uint64_t result = 4u;
+    for (int i = 0; i < 2000; i++) {
+        int status = 0;
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) {
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+                result = 0u;
+            } else if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {
+                result = 2u;
+            } else {
+                result = 3u;
+            }
+            break;
+        }
+        if (r < 0) {
+            result = 4u;
+            break;
+        }
+        sleep_ms(10);
+        if (i == 1999) {
+            kill(pid, SIGTERM);
+            waitpid(pid, &status, 0);
+            result = 4u;
+        }
+    }
+    free(s);
+    free(p);
+    return result;
+}
+
+void bloodshot_host_open_url(const uint8_t *url, size_t len) {
+    char *s = slice_dup(url, len);
+    if (!s) return;
+    if (strncmp(s, "https://", 8) == 0 || strncmp(s, "http://", 7) == 0 || strncmp(s, "mailto:", 7) == 0) {
+        open_path_detached(s);
+    }
+    free(s);
 }
 
 void bloodshot_host_open_folder(const uint8_t *path, size_t len) {

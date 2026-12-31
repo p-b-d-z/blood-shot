@@ -47,6 +47,18 @@ highlighter, text, and pixelating redaction - themed in Blood's dark palette wit
   space; it opens by default when there is no picture to load.
 - **Viewer navigation** - in the Viewer tab, scroll down, `Down` or `Right` moves forward
   through the recent screenshots, while scroll up, `Up` or `Left` moves back.
+- **QR detection in the Viewer** - every opened screenshot is scanned with a built-in
+  pure-Blood QR decoder (including rotated and inverted codes). Link payloads appear as
+  an embedded link card with the host name, full URL, **Open** and **Copy** actions;
+  plain text payloads show a preview strip whose **Details** button opens a popout
+  dialog with the full decoded text and a **Clipboard** button. Wi-Fi QR payloads
+  (`WIFI:T:...;S:...;P:...;H:...;;`) show the SSID, security type and hidden flag with a
+  **Save profile** action that adds the network to NetworkManager through `nmcli` (WPA/WPA2,
+  WPA3/SAE, WEP and open networks, including escaped SSIDs/passwords). Multiple QR codes
+  share one compact result card with previous/next arrows, so dense pages keep the
+  screenshot visible. Status notices float at the bottom of the content area without
+  reserving layout space. QR text is copied to the X11 clipboard as UTF-8 text,
+  separate from screenshot image copies.
 - **Edit tab** with Google-Photos-style markup tools and zoom controls (buttons,
   `Ctrl++`, `Ctrl+-`, `Ctrl+0` to fit, `Ctrl+wheel` to zoom, wheel or middle-drag to pan
   when zoomed):
@@ -233,8 +245,11 @@ scratch), `BLOODSHOT_FONT` (Blood Mono TTF path). The app copies a bundled
   every iteration. `App` holds settings, the current image, vector annotations,
   undo/redo history and UI state.
 - **Pure Blood logic** (`model.blood`, `config.blood`, `markup.blood`, `capture.blood`,
-  `util.blood`): JSON config, BSRAW1 raw-capture container, PNG/JPEG/WebP encoding via
-  Blood's `image` package, and the annotation export script.
+  `qr.blood`, `util.blood`): JSON config, BSRAW1 raw-capture container, PNG/JPEG/WebP
+  encoding via Blood's `image` package, the annotation export script, and QR detection
+  (Otsu binarization, finder-pattern clustering, perspective sampling, format/mask
+  decoding, Reed-Solomon error correction, and numeric/alphanumeric/byte segment
+  parsing).
 - **Lint and verification** (`blood-lint.json`, `tools/blood-lint/`, `tests/anti-slop.test.mjs`,
   `scripts/verify.sh`, `package.json`): Blood dead-code/lexicon lint plus repository anti-slop
   rules and their tests, wired into `npm run check` and `./scripts/verify.sh`.
@@ -248,17 +263,21 @@ scratch), `BLOODSHOT_FONT` (Blood Mono TTF path). The app copies a bundled
     monitor-aware hint bar, crosshair cursor, selection-memory highlight,
     corner resize handles, move-drag, on-screen Capture button, size label,
     Enter/Esc/right-click handling)
-  - X11 CLIPBOARD owner thread serving captured PNGs (`image/png`, `TARGETS`,
-    and `INCR` transfers for large images)
+  - X11 CLIPBOARD owner thread serving captured PNGs (`image/png`) or QR text
+    (`UTF8_STRING`, `STRING`, `text/plain`, `text/plain;charset=utf-8`, `TARGETS`,
+    and `INCR` transfers for large payloads)
   - Cairo markup renderer that flattens the annotation script onto the original RGBA
     pixels; Blood then encodes and writes the result
-  - XDG autostart file management, `xdg-open` folder helper, window activation/raise
+  - XDG autostart file management, `xdg-open` folder and link helper, NetworkManager
+    Wi-Fi profile creation through `nmcli`, window activation/raise
   - single-instance `flock` lock + Unix datagram action forwarding
   - image upload/visibility bridges into the linked `ui` host ABI
-- **Tests** (`markup_tests.blood`, `model_tests.blood`, `capture_tests.blood`):
-  13 Blood tests covering config round-trips, sanitization, path helpers, hotkey formatting,
-  annotation scripts, raw capture parsing, and PNG/JPEG/WebP encoding. `tests/anti-slop.test.mjs`
-  unit-tests the repository lint rules.
+- **Tests** (`markup_tests.blood`, `model_tests.blood`, `capture_tests.blood`,
+  `rotate_tests.blood`, `qr_tests.blood`): 37 Blood tests covering config round-trips,
+  sanitization, path helpers, hotkey formatting, annotation scripts, raw capture parsing,
+  PNG/JPEG/WebP encoding, rotation, and QR decoding (links, text, numeric payloads,
+  Wi-Fi payloads and escapes, inverted images, quarter turns, and multiple codes).
+  `tests/anti-slop.test.mjs` unit-tests the repository lint rules.
 
 ### Why a C host layer?
 
@@ -274,6 +293,10 @@ with a private D-Bus session and an isolated `HOME`/`BLOODSHOT_HOME`, using synt
 XTEST mouse/keyboard events and D-Bus calls to the tray service:
 
 - viewer, empty state and settings page rendering
+- QR detection in the Viewer: link embed card with clipboard copy, text preview strip
+  and details dialog with clipboard copy, Wi-Fi card with profile saving through a stub
+  `nmcli` (SSID, password, hidden and auth arguments verified), and `xdg-open` link
+  launching
 - global hotkey capture and reassignment (`Ctrl+Alt+S` → `Ctrl+Alt+H`), old hotkey
   rejection, Esc cancellation
 - region drag capture, Enter reuse and click-inside reuse of the remembered selection

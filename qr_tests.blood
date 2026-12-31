@@ -1,0 +1,220 @@
+/// QR decoder tests over synthetic rendered matrices.
+namespace bloodshot.qr_tests
+
+const URL_QR: str = "11111110100001110001101111111\n10000010111101001110001000001\n10111010011100001001001011101\n10111010111010110100001011101\n10111010010000101001001011101\n10000010010001011001001000001\n11111110101010101010101111111\n00000000111010011100100000000\n10110111000001010101101001011\n01110000001111110101101110001\n00011011000101001010000000110\n10110101010000001010101110001\n01101110101010110101000001100\n00100100011000101111101000111\n11101111110101011001110100111\n00110001001000101000110010010\n01101110001010111001110111010\n00101000110010101110100101110\n10010110010011111000100010100\n00111001001101100111010110100\n01010010111001101100111111100\n00000000101110011000100011111\n11111110111110110101101011010\n10000010100011110010100011001\n10111010011000001010111110101\n10111010110101000001000011010\n10111010110100100111000100101\n10000010011000010110101111010\n11111110100101000111101000010"
+
+const URL_QR_TEXT: str = "https://example.com/path?q=1"
+
+const TEXT_QR: str = "1111111000011011101111111\n1000001001111101101000001\n1011101010000001001011101\n1011101010000101101011101\n1011101010100001101011101\n1000001010101001001000001\n1111111010101010101111111\n0000000011110001000000000\n1011111001010101001111100\n1000000111110010000100100\n0110001001001001010111011\n1001110101001011110110011\n1100111000100101111011111\n1111110100101010100100100\n1000001111100101111001011\n1001100001001000101110001\n1010111100001100111111100\n0000000010000011100010101\n1111111001011100101010111\n1000001010010010100011000\n1011101011010001111111111\n1011101010101101011011011\n1011101011000111111101001\n1000001000001101101010001\n1111111010001010010001011"
+
+const TEXT_QR_TEXT: str = "Hello BloodShot QR 123"
+
+const NUM_QR: str = "111111101001001111111\n100000101010001000001\n101110101010101011101\n101110100111101011101\n101110101011101011101\n100000100100001000001\n111111101010101111111\n000000000000000000000\n100111111001010010111\n110110010111110011101\n001001110001100100110\n100101001010111110100\n100010101011111011011\n000000001110111011111\n111111101101000100010\n100000101110001000001\n101110101010011011011\n101110101110111010100\n101110100111110011011\n100000100011100101001\n111111101000110110010"
+
+const NUM_QR_TEXT: str = "0123456789012345"
+
+const MULTI_QR: str = "1111111001100010001111111\n1000001010100110101000001\n1011101011001010101011101\n1011101010010010001011101\n1011101001010100101011101\n1000001001011000001000001\n1111111010101010101111111\n0000000011110010100000000\n1000001010010111111001110\n1100100110110011001011000\n0011001001101011000000111\n1001010101110010000101001\n1111011001010001101001000\n1101100000101101000101100\n1011101110100111110110111\n1001110100101010001101100\n1001101101101111111111101\n0000000010000000100011001\n1111111000101100101011101\n1000001001010001100011000\n1011101000010001111110011\n1011101001001110011000111\n1011101000100110100100101\n1000001001001100100001001\n1111111010111100101101001"
+
+const MULTI_QR_TEXT: str = "BloodShot\nline two\tend"
+
+
+fn make_image(rows_text: str, scale: u64, margin: u64) -> bloodshot.model.RawImage {
+    let rows = rows_text.split("\n")
+    let dim = rows.len()
+    let total = (dim + margin * 2u64) * scale
+    let px: Vec<u8> = Vec.filled(total * total * 4u64, 255u8)
+    for y in 0..dim {
+        for x in 0..dim {
+            if (rows[y].byte(x) == '1') {
+                for sy in 0..scale {
+                    for sx in 0..scale {
+                        let px_ix = (((y + margin) * scale + sy) * total + ((x + margin) * scale + sx)) * 4u64
+                        px[px_ix] = 0u8
+                        px[px_ix + 1u64] = 0u8
+                        px[px_ix + 2u64] = 0u8
+                    }
+                }
+            }
+        }
+    }
+    bloodshot.model.RawImage { w: total, h: total, pixels: px }
+}
+
+fn invert_image(img: bloodshot.model.RawImage) -> bloodshot.model.RawImage {
+    let px: Vec<u8> = Vec.filled(img.w * img.h * 4u64, 0u8)
+    let i = 0u64
+    while (i < img.w * img.h) {
+        let p = i * 4u64
+        let v = if (img.pixels[p] < 128u8) { 255u8 } else { 0u8 }
+        px[p] = v
+        px[p + 1u64] = v
+        px[p + 2u64] = v
+        px[p + 3u64] = 255u8
+        i += 1u64
+    }
+    bloodshot.model.RawImage { w: img.w, h: img.h, pixels: px }
+}
+
+test "detects and decodes a link QR" {
+    let img = make_image(URL_QR, 4u64, 4u64)
+    let found = bloodshot.qr.detect_pixels(img.pixels, img.w, img.h)
+    assert found.len() == 1u64
+    assert found[0u64].text == URL_QR_TEXT
+    assert found[0u64].kind is bloodshot.qr.PayloadKind.Link
+    assert found[0u64].size > 0u64
+    assert bloodshot.qr.link_href(found[0u64].text) == URL_QR_TEXT
+    assert bloodshot.qr.link_host(found[0u64].text) == "example.com"
+}
+
+test "detects and decodes text and numeric QR payloads" {
+    let img = make_image(TEXT_QR, 3u64, 4u64)
+    let found = bloodshot.qr.detect_pixels(img.pixels, img.w, img.h)
+    assert found.len() == 1u64
+    assert found[0u64].text == TEXT_QR_TEXT
+    assert found[0u64].kind is bloodshot.qr.PayloadKind.Text
+    let num = make_image(NUM_QR, 4u64, 2u64)
+    let found_num = bloodshot.qr.detect_pixels(num.pixels, num.w, num.h)
+    assert found_num.len() == 1u64
+    assert found_num[0u64].text == NUM_QR_TEXT
+    assert found_num[0u64].kind is bloodshot.qr.PayloadKind.Text
+}
+
+test "decodes multi-byte payloads and inverted images" {
+    let img = make_image(MULTI_QR, 4u64, 4u64)
+    let found = bloodshot.qr.detect_pixels(img.pixels, img.w, img.h)
+    assert found.len() == 1u64
+    assert found[0u64].text == MULTI_QR_TEXT
+    let inv = invert_image(make_image(URL_QR, 4u64, 4u64))
+    let found_inv = bloodshot.qr.detect_pixels(inv.pixels, inv.w, inv.h)
+    assert found_inv.len() == 1u64
+    assert found_inv[0u64].text == URL_QR_TEXT
+}
+
+test "classifies links and text" {
+    assert bloodshot.qr.is_link("https://example.com")
+    assert bloodshot.qr.is_link("http://example.com")
+    assert bloodshot.qr.is_link("www.example.com/a")
+    assert bloodshot.qr.is_link("mailto:hi@example.com")
+    assert !bloodshot.qr.is_link("just some text")
+    assert bloodshot.qr.classify("https://example.com") is bloodshot.qr.PayloadKind.Link
+    assert bloodshot.qr.classify("plain text") is bloodshot.qr.PayloadKind.Text
+    assert bloodshot.qr.link_href("www.example.com") == "https://www.example.com"
+    assert bloodshot.qr.link_host("https://example.com:8080/path") == "example.com"
+}
+
+fn rotate_image(img: bloodshot.model.RawImage, r: bloodshot.rotate.Rotation) -> bloodshot.model.RawImage {
+    let px = bloodshot.rotate.rotate_pixels(img.pixels, img.w, img.h, r)
+    let w = bloodshot.rotate.rotated_w(img.w, img.h, r)
+    let h = bloodshot.rotate.rotated_h(img.w, img.h, r)
+    bloodshot.model.RawImage { w, h, pixels: px }
+}
+
+fn blit_h(mut dst: Vec<u8>, dst_w: u64, src: bloodshot.model.RawImage, ox: u64) {
+    for y in 0..src.h {
+        for x in 0..src.w {
+            let si = (y * src.w + x) * 4u64
+            let di = (y * dst_w + ox + x) * 4u64
+            dst[di] = src.pixels[si]
+            dst[di + 1u64] = src.pixels[si + 1u64]
+            dst[di + 2u64] = src.pixels[si + 2u64]
+            dst[di + 3u64] = src.pixels[si + 3u64]
+        }
+    }
+}
+
+fn combine_h(a: bloodshot.model.RawImage, b: bloodshot.model.RawImage) -> bloodshot.model.RawImage {
+    let gap = 20u64
+    let w = a.w + gap + b.w
+    let h = if (a.h > b.h) { a.h } else { b.h }
+    let px: Vec<u8> = Vec.filled(w * h * 4u64, 255u8)
+    blit_h(mut px, w, a, 0u64)
+    blit_h(mut px, w, b, a.w + gap)
+    bloodshot.model.RawImage { w, h, pixels: px }
+}
+
+test "decodes quarter-turned QR images" {
+    let base = make_image(URL_QR, 4u64, 4u64)
+    let cw = rotate_image(base, bloodshot.rotate.Rotation.Cw)
+    let found_cw = bloodshot.qr.detect_pixels(cw.pixels, cw.w, cw.h)
+    assert found_cw.len() == 1u64
+    assert found_cw[0u64].text == URL_QR_TEXT
+    let half = rotate_image(base, bloodshot.rotate.Rotation.Half)
+    let found_half = bloodshot.qr.detect_pixels(half.pixels, half.w, half.h)
+    assert found_half.len() == 1u64
+    assert found_half[0u64].text == URL_QR_TEXT
+    let ccw = rotate_image(base, bloodshot.rotate.Rotation.Ccw)
+    let found_ccw = bloodshot.qr.detect_pixels(ccw.pixels, ccw.w, ccw.h)
+    assert found_ccw.len() == 1u64
+    assert found_ccw[0u64].text == URL_QR_TEXT
+}
+
+test "finds multiple QR codes in one image" {
+    let a = make_image(URL_QR, 4u64, 4u64)
+    let b = make_image(TEXT_QR, 4u64, 4u64)
+    let both = combine_h(a, b)
+    let found = bloodshot.qr.detect_pixels(both.pixels, both.w, both.h)
+    assert found.len() == 2u64
+    let saw_url = false
+    let saw_text = false
+    for r in found {
+        if (r.text == URL_QR_TEXT) { saw_url = true }
+        if (r.text == TEXT_QR_TEXT) { saw_text = true }
+    }
+    assert saw_url && saw_text
+}
+
+const WIFI_QR: str = "111111100011111111011100001111111\n100000100100011111001110101000001\n101110101010010001111101101011101\n101110101001001010011011001011101\n101110101001000100100111001011101\n100000101110100110001000101000001\n111111101010101010101010101111111\n000000001111100100100101100000000\n101111100111010111100011001111100\n011111010110101000111101110000011\n000000111000100100100000011111110\n111011000110001110000101111111100\n110000110111000100110010010110100\n001111011010111110001011111000100\n111001110001000000110110110011010\n101010010100011010111100111001111\n111100110001101010010011010011010\n011110010101100011111100010101100\n000111111010101111001110000100010\n000010001101110001110111101001100\n001010110010100110000011110010100\n101101011001010100100000001000110\n100011111110001111001010000011010\n100100000111110100010111100111101\n101110111110010111011011111111100\n000000001110001010001101100010011\n111111100011011110100111101011110\n100000101111000110001110100010101\n101110101111101100101000111111001\n101110101010000110010011110001011\n101110101011110000001010100000100\n100000100011111010010111010110100\n111111101110100001010010100111010"
+const WIFI_QR_TEXT: str = "WIFI:T:WPA;S:BloodShot Guest;P:p@ss\\;word;H:true;;"
+
+test "parses wifi QR payloads and escapes" {
+    let cfg_opt = bloodshot.qr.parse_wifi(WIFI_QR_TEXT)
+    let .Some(cfg) = cfg_opt else {
+        assert false
+        return
+    }
+    assert cfg.ssid == "BloodShot Guest"
+    assert cfg.password == "p@ss;word"
+    assert cfg.auth is bloodshot.qr.WifiAuth.Wpa
+    assert cfg.hidden
+    assert bloodshot.qr.wifi_meta(cfg) == "WPA/WPA2 · Password protected · Hidden"
+    assert bloodshot.qr.WifiAuth.code(cfg.auth) == 2u64
+    let open_cfg = bloodshot.qr.parse_wifi("WIFI:T:nopass;S:GuestNet;;")
+    let .Some(open_net) = open_cfg else {
+        assert false
+        return
+    }
+    assert open_net.ssid == "GuestNet"
+    assert open_net.auth is bloodshot.qr.WifiAuth.Open
+    assert !open_net.hidden
+    let wep_cfg = bloodshot.qr.parse_wifi("WIFI:T:WEP;S:Legacy;P:abcde;;")
+    let .Some(wep) = wep_cfg else {
+        assert false
+        return
+    }
+    assert wep.auth is bloodshot.qr.WifiAuth.Wep
+    let wpa3_cfg = bloodshot.qr.parse_wifi("WIFI:T:WPA3;S:Modern;P:secret123;;")
+    let .Some(wpa3) = wpa3_cfg else {
+        assert false
+        return
+    }
+    assert wpa3.auth is bloodshot.qr.WifiAuth.Wpa3
+    assert bloodshot.qr.parse_wifi("WIFI:T:WPA;S:NoPass;;") is .None
+    assert bloodshot.qr.parse_wifi("WIFI:T:WPA;P:pass;;") is .None
+    assert bloodshot.qr.parse_wifi("not a wifi payload") is .None
+    assert bloodshot.qr.classify(WIFI_QR_TEXT) is bloodshot.qr.PayloadKind.Wifi
+}
+
+test "detects a wifi QR code" {
+    let img = make_image(WIFI_QR, 4u64, 4u64)
+    let found = bloodshot.qr.detect_pixels(img.pixels, img.w, img.h)
+    assert found.len() == 1u64
+    assert found[0u64].text == WIFI_QR_TEXT
+    assert found[0u64].kind is bloodshot.qr.PayloadKind.Wifi
+    let .Some(cfg) = bloodshot.qr.parse_wifi(found[0u64].text) else {
+        assert false
+        return
+    }
+    assert cfg.ssid == "BloodShot Guest"
+    assert cfg.password == "p@ss;word"
+    assert cfg.hidden
+}

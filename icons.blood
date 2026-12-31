@@ -75,6 +75,10 @@ pub struct IconSet {
     pub pin: ui.ImageId = ui.ImageId.none()
     pub chevron_left: ui.ImageId = ui.ImageId.none()
     pub chevron_right: ui.ImageId = ui.ImageId.none()
+    pub qr: ui.ImageId = ui.ImageId.none()
+    pub wifi: ui.ImageId = ui.ImageId.none()
+    pub globe: ui.ImageId = ui.ImageId.none()
+    pub external: ui.ImageId = ui.ImageId.none()
 }
 
 pub fn upload_icons(mut sh: ui.Window) -> bloodshot.icons.IconSet needs { ui.WindowHost } {
@@ -130,6 +134,10 @@ pub fn upload_icons(mut sh: ui.Window) -> bloodshot.icons.IconSet needs { ui.Win
         pin: bloodshot.icons.up(mut sh, blood_icons.art.MAP_PIN, bloodshot.icons.INK)
         chevron_left: bloodshot.icons.up(mut sh, blood_icons.art.CHEVRON_LEFT, bloodshot.icons.INK)
         chevron_right: bloodshot.icons.up(mut sh, blood_icons.art.CHEVRON_RIGHT, bloodshot.icons.INK)
+        qr: bloodshot.icons.up(mut sh, blood_icons.art.QR_CODE, bloodshot.icons.RED)
+        wifi: bloodshot.icons.up(mut sh, blood_icons.art.WIFI, bloodshot.icons.RED)
+        globe: bloodshot.icons.up(mut sh, blood_icons.art.GLOBE, bloodshot.icons.INK)
+        external: bloodshot.icons.up(mut sh, blood_icons.art.EXTERNAL_LINK, bloodshot.icons.INK)
     }
 }
 
