@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install BloodShot for the current user:
-#   ~/.local/bin/bloodshot, Blood Mono + licenses, hicolor icons, launcher,
+#   ~/.local/bin/bloodshot, Blood Mono + OpenMono + licenses, hicolor icons, launcher,
 #   and an XDG autostart entry that starts hidden in the system tray (--tray).
 # Usage: scripts/install.sh [--no-autostart]
 set -eu
@@ -27,7 +27,7 @@ mkdir -p "$BIN" "$DATA/assets"
 cp dist/bloodshot "$BIN/.bloodshot.new.$$"
 chmod 755 "$BIN/.bloodshot.new.$$"
 mv -f "$BIN/.bloodshot.new.$$" "$BIN/bloodshot"
-cp assets/BloodMono.ttf assets/LICENSE-Blood-Mono.txt assets/LICENSE-Blood-Icons.txt assets/NOTICE-Blood-Icons.txt "$DATA/assets/"
+cp assets/BloodMono.ttf assets/OpenMono-Regular.ttf assets/LICENSE-Blood-Mono.txt assets/LICENSE-OpenMono.txt assets/LICENSE-Blood-Icons.txt assets/NOTICE-Blood-Icons.txt "$DATA/assets/"
 sh scripts/install-desktop.sh "$BIN/bloodshot"
 
 if [ "$want_autostart" -eq 1 ]; then
@@ -53,5 +53,5 @@ EOF
 fi
 
 echo "installed $BIN/bloodshot"
-echo "Blood Mono and licenses copied to $DATA/assets"
+echo "Blood Mono, OpenMono and licenses copied to $DATA/assets"
 echo "Run '$BIN/bloodshot' to open the viewer, or '$BIN/bloodshot --tray' to start hidden in the tray."

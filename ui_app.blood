@@ -85,6 +85,7 @@ pub struct App {
     pub data_dir: str = ""
     pub runtime_dir: str = ""
     pub font_path: str = ""
+    pub openmono_font_path: str = ""
     pub page: Page = Page.Viewer
     pub icons: bloodshot.icons.IconSet = bloodshot.icons.IconSet {}
     pub image_id: ui.ImageId = ui.ImageId.none()
@@ -301,29 +302,39 @@ pub fn format_from_path(path: str) -> bloodshot.model.ImageFormat {
     bloodshot.model.ImageFormat.Png
 }
 
-/// Finds Blood Mono: `$BLOODSHOT_FONT`, `<data_dir>/assets/BloodMono.ttf`, or copies the
-/// bundled `assets/BloodMono.ttf` relative to the working directory.
-pub fn ensure_font(dir: str) -> str needs { std.sys.Fs, std.sys.Env } {
-    if (std.sys.Env.var("BLOODSHOT_FONT") is .Some(p)) {
+fn ensure_bundled_font(dir: str, env_name: str, file_name: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if (std.sys.Env.var(env_name) is .Some(p)) {
         if (!p.trim().is_empty()) {
             return p.trim().clone()
         }
     }
-    let target = std.path.join(std.path.join(dir, "assets"), "BloodMono.ttf")
+    let parent = std.path.join(dir, "assets")
+    let target = std.path.join(parent, file_name)
     let have = std.sys.Fs.exists(target) catch { std.sys.IoError { .. } => false }
     if (have) {
         return target
     }
-    let bundled = "assets/BloodMono.ttf"
+    let bundled = std.path.join("assets", file_name)
     let bundled_ok = std.sys.Fs.exists(bundled) catch { std.sys.IoError { .. } => false }
     if (bundled_ok) {
         let bytes = std.sys.Fs.read(bundled) catch { std.sys.IoError { .. } => return "" }
-        let parent = std.path.join(dir, "assets")
         std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => return "" }
         std.sys.Fs.write_atomic(target, bytes) catch { std.sys.IoError { .. } => return "" }
         return target
     }
     ""
+}
+
+/// Finds Blood Mono: `$BLOODSHOT_FONT`, `<data_dir>/assets/BloodMono.ttf`, or copies the
+/// bundled `assets/BloodMono.ttf` relative to the working directory.
+pub fn ensure_font(dir: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    bloodshot.ui_app.ensure_bundled_font(dir, "BLOODSHOT_FONT", "BloodMono.ttf")
+}
+
+/// Finds OpenMono: `$BLOODSHOT_OPENMONO_FONT`, `<data_dir>/assets/OpenMono-Regular.ttf`,
+/// or copies the bundled `assets/OpenMono-Regular.ttf` relative to the working directory.
+pub fn ensure_openmono_font(dir: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    bloodshot.ui_app.ensure_bundled_font(dir, "BLOODSHOT_OPENMONO_FONT", "OpenMono-Regular.ttf")
 }
 
 pub fn init_app() -> App needs { std.sys.Env, std.sys.Fs, bloodshot.Host } {
@@ -335,6 +346,7 @@ pub fn init_app() -> App needs { std.sys.Env, std.sys.Fs, bloodshot.Host } {
     let loaded = bloodshot.config.try_load(cdir)
     let cfg = loaded ?? bloodshot.model.Config {}
     let font = bloodshot.ui_app.ensure_font(ddir)
+    let openmono_font = bloodshot.ui_app.ensure_openmono_font(ddir)
     let auto = bloodshot.Host.autostart_enabled() == 1u64
     let resolved = bloodshot.util.resolve_save_dir(cfg.save_dir)
     let stroke_color = bloodshot.markup.parse_hex(cfg.stroke_color) ?? bloodshot.markup.palette_color(0u64)
@@ -348,6 +360,7 @@ pub fn init_app() -> App needs { std.sys.Env, std.sys.Fs, bloodshot.Host } {
         data_dir: ddir
         runtime_dir: rdir
         font_path: font
+        openmono_font_path: openmono_font
         autostart: auto
         resolved_save: resolved
         line_color: stroke_color
@@ -628,7 +641,7 @@ fn show_capture(mut app: App, move img: bloodshot.model.RawImage, path: str, for
 fn flatten_current(app: App) -> Option<bloodshot.model.RawImage> needs { std.sys.Fs, bloodshot.Host } {
     let base = bloodshot.model.RawImage { w: app.shot_w, h: app.shot_h, pixels: app.base_px.clone() }
     if (app.ops.len() > 0u64) {
-        bloodshot.capture.compose_markup(app.runtime_dir, app.font_path, base, app.ops)
+        bloodshot.capture.compose_markup(app.runtime_dir, app.font_path, app.openmono_font_path, base, app.ops)
     } else {
         .Some(base)
     }
@@ -1091,7 +1104,7 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             app.text_ax = ix
             app.text_ay = iy
             app.text_scale = scale
-            cmds.focus(ui.key("root").child("body").child("main").child("viewer-row").child("side").child("options-card").child("text-input"))
+            cmds.focus(ui.key("root").child("body").child("main").child("main-content").child("viewer-row").child("side").child("options-card").child("text-input"))
             return move cmds
         }
         .TextCommit => {
@@ -1222,7 +1235,7 @@ pub fn on(mut app: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .HotkeyStart => {
             app.recording_hotkey = true
             bloodshot.ui_app.clear_notice(mut app)
-            cmds.focus(ui.key("root").child("body").child("main").child("settings").child("settings-inner").child("capture-card").child("hotkey-box"))
+            cmds.focus(ui.key("root").child("body").child("main").child("main-content").child("settings").child("settings-inner").child("capture-card").child("hotkey-box"))
             return move cmds
         }
         .HotkeyCaptured(s) => {

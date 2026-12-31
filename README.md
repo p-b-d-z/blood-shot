@@ -7,7 +7,8 @@ A tray-resident Linux screenshot tool with a built-in markup viewer, written in
 desktop screenshots: one configurable global hotkey, selection memory, automatic
 saving before the viewer opens, and fast markup with lines, arrows, shapes,
 highlighter, text, and pixelating redaction - themed in Blood's dark palette with
-[Blood Icons](https://bloodcode.dev/icons/) and [Blood Mono](https://bloodcode.dev/mono/).
+[Blood Icons](https://bloodcode.dev/icons/), [Blood Mono](https://bloodcode.dev/mono/) and
+[OpenMono](https://github.com/anomalyco/openmono).
 
 ![BloodShot viewer with markup](screenshots/viewer.png)
 
@@ -67,7 +68,7 @@ highlighter, text, and pixelating redaction - themed in Blood's dark palette wit
   - Redact block size slider (4-60 px), applied when the redaction is flattened or saved.
   - 8-color palette for strokes and text separately plus a custom-color wheel at the end
     (hue/saturation wheel, brightness bar, hex input), stroke-width slider (1-30 px),
-    text size slider (12-120 px), four text fonts (Blood Mono, Sans, Serif, Mono).
+    text size slider (12-120 px), four text fonts (Blood Mono, Sans, Mono, OpenMono).
     Stroke color (including a custom color), stroke width, text size, and redact block
     size are saved in `config.json` and restored on the next launch.
   - Shift card rotates the screenshot and its markup left 90 degrees, 180 degrees, or
@@ -107,7 +108,7 @@ Requirements (Linux x86-64 tested):
   (`libxcb1-dev libcairo2-dev libfontconfig1-dev`); libdbus-1 is linked for the tray
   (the app ships a minimal ABI header, so `libdbus-1-dev` is optional)
 - A Vulkan driver (Mesa lavapipe works for software rendering / Xephyr tests)
-- Optional: DejaVu / system fonts for the non-Blood-Mono markup fonts
+- Optional: DejaVu / system fonts for the Sans and Mono markup fonts
 
 ```sh
 scripts/build.sh              # check + test + build -> dist/bloodshot
@@ -231,8 +232,9 @@ Changes in the Settings page are saved automatically.
 
 Environment overrides useful for tests and portable installs:
 `BLOODSHOT_HOME` (config + data root), `BLOODSHOT_RUNTIME_DIR` (raw capture/export
-scratch), `BLOODSHOT_FONT` (Blood Mono TTF path). The app copies a bundled
-`assets/BloodMono.ttf` into its data directory when it is not already there.
+scratch), `BLOODSHOT_FONT` (Blood Mono TTF path), `BLOODSHOT_OPENMONO_FONT`
+(OpenMono TTF path). The app copies bundled `assets/BloodMono.ttf` and
+`assets/OpenMono-Regular.ttf` into its data directory when they are not already there.
 
 ## Architecture
 
@@ -339,6 +341,7 @@ DISPLAY=:8 ./dist/bloodshot --settings
 ## Licences
 
 BloodShot is MIT licensed. Blood Icons and Blood Mono are MIT licensed by decocereus;
-their licence and notice files are in `assets/` and installed alongside the app.
+OpenMono is licensed under the SIL Open Font License 1.1 by Anomaly and contributors.
+Their licence and notice files are in `assets/` and installed alongside the app.
 Blood Icons includes drawings from Lucide (ISC / MIT); see
 `assets/NOTICE-Blood-Icons.txt`.

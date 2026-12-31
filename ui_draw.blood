@@ -104,7 +104,6 @@ fn field_spec(mut v: ui.View<bloodshot.ui_app.Msg>) -> ui.FieldSpec {
             radius: 9.0
             border_w: 1.0
             border: .Some(c_border())
-            color: .Some(c_text())
             pad: ui.Insets.xy(10.0, 6.0)
             font: fpt(12.5)
         })
@@ -1470,7 +1469,6 @@ fn draw_options_card(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.
         heading(mut v, "oh", app.icons.palette, if (is_text) { "Text" } else if (is_redact) { "Redact" } else { "Stroke" })
         if (is_text) {
             v.field("text-input", "Type text, then press Enter", app.text_input, field_spec(mut v), { move s => bloodshot.ui_app.Msg.TextInput(s) })
-            v.text("te-hint", if (app.editing_text) { "Live on the image - Enter places it, Esc cancels." } else { "Click the image to set a spot, or type here to add text." }, v.style(ui.Style { color: .Some(c_muted()), font: fpt(10.4) }))
             v.row("fonts1", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
                 for i in 0..2u64 {
                     bloodshot.ui_draw.font_chip(mut v, "font-$i", bloodshot.markup.font_label(i), app.text_font == i.to_u8(), bloodshot.ui_app.Msg.FontPick(i))

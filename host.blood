@@ -23,7 +23,7 @@ pub extern service Host {
     fn wifi_save(ssid: [u8], password: [u8], auth: u64, hidden: u64) -> u64 = "bloodshot_host_wifi_save"
     fn autostart_set(enabled: u64) -> u64 = "bloodshot_host_autostart_set"
     fn autostart_enabled() -> u64 = "bloodshot_host_autostart_enabled"
-    fn render_markup(base_raw: [u8], out_raw: [u8], script: [u8], font: [u8]) -> u64 = "bloodshot_host_render_markup"
+    fn render_markup(base_raw: [u8], out_raw: [u8], script: [u8], font: [u8], openmono_font: [u8]) -> u64 = "bloodshot_host_render_markup"
     fn clipboard_set(png: [u8]) -> u64 = "bloodshot_host_clipboard_set"
     fn clipboard_set_text(text: [u8]) -> u64 = "bloodshot_host_clipboard_set_text"
 }

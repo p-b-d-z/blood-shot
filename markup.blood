@@ -271,8 +271,8 @@ pub fn font_label(ix: u64) -> str {
     match ix {
         0u64 => "Blood Mono"
         1u64 => "Sans"
-        2u64 => "Serif"
-        _ => "Mono"
+        2u64 => "Mono"
+        _ => "OpenMono"
     }
 }
 

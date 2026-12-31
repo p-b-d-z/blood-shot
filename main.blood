@@ -75,17 +75,15 @@ pub fn main() -> u8 {
         let _ = Host.init(app.host)
         defer Host.shutdown()
         if (!app.font_path.is_empty()) {
-            let ok = sh.font(ui.FACE_USER, app.font_path, 0u8)
-            if (ok) {
-                let _ = sh.font(ui.FACE_USER + 1u8, "sans-serif", 0u8)
-                let _ = sh.font(ui.FACE_USER + 2u8, "serif", 0u8)
-                let _ = sh.font(ui.FACE_USER + 3u8, "monospace", 0u8)
-            }
+            let _ = sh.font(ui.FACE_USER, app.font_path, 0u8)
         } else {
             let _ = sh.font(ui.FACE_USER, "monospace", 0u8)
-            let _ = sh.font(ui.FACE_USER + 1u8, "sans-serif", 0u8)
-            let _ = sh.font(ui.FACE_USER + 2u8, "serif", 0u8)
-            let _ = sh.font(ui.FACE_USER + 3u8, "monospace", 0u8)
+        }
+        let _ = sh.font(ui.FACE_USER + 1u8, "sans-serif", 0u8)
+        let _ = sh.font(ui.FACE_USER + 2u8, "monospace", 0u8)
+        let openmono_ok = if (!app.openmono_font_path.is_empty()) { sh.font(ui.FACE_USER + 3u8, app.openmono_font_path, 0u8) } else { false }
+        if (!openmono_ok) {
+            let _ = sh.font(ui.FACE_USER + 3u8, "OpenMono", 0u8)
         }
         app.icons = bloodshot.icons.upload_icons(mut sh)
         bloodshot.ui_app.configure_host(app)

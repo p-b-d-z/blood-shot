@@ -208,7 +208,7 @@ pub fn save_wifi_profile(ssid: str, password: str, auth: u64, hidden: bool) -> u
 }
 
 /// Flatten `ops` onto `base` through the host's Cairo renderer.
-pub fn compose_markup(runtime_dir: str, font_path: str, base: bloodshot.model.RawImage, ops: [bloodshot.markup.Op]) -> Option<bloodshot.model.RawImage> needs { std.sys.Fs, bloodshot.Host } {
+pub fn compose_markup(runtime_dir: str, font_path: str, openmono_font_path: str, base: bloodshot.model.RawImage, ops: [bloodshot.markup.Op]) -> Option<bloodshot.model.RawImage> needs { std.sys.Fs, bloodshot.Host } {
     std.sys.Fs.make_dir_all(runtime_dir) catch { std.sys.IoError { .. } => return .None }
     let base_path = bloodshot.capture.base_raw_path(runtime_dir)
     let out_path = bloodshot.capture.out_raw_path(runtime_dir)
@@ -218,7 +218,7 @@ pub fn compose_markup(runtime_dir: str, font_path: str, base: bloodshot.model.Ra
     }
     let script = bloodshot.markup.encode_script(ops)
     std.sys.Fs.write_atomic(script_file, std.bytes.of_str(script)) catch { std.sys.IoError { .. } => return .None }
-    let ok = bloodshot.Host.render_markup(base_path, out_path, script_file, font_path)
+    let ok = bloodshot.Host.render_markup(base_path, out_path, script_file, font_path, openmono_font_path)
     if (ok != 1u64) {
         return .None
     }

@@ -2750,15 +2750,20 @@ static char *take_field(char **pp) {
 }
 
 static bool load_app_font(const char *font_path) {
-    static char loaded[1024] = "";
+    static char loaded[2][1024] = {{0}};
     if (!font_path || !font_path[0]) return false;
-    if (strcmp(loaded, font_path) == 0) return true;
-    FcInit();
-    if (FcConfigAppFontAddFile(NULL, (const FcChar8 *)font_path)) {
-        snprintf(loaded, sizeof(loaded), "%s", font_path);
-        return true;
+    for (int i = 0; i < 2; i++) {
+        if (strcmp(loaded[i], font_path) == 0) return true;
     }
-    return false;
+    FcInit();
+    if (!FcConfigAppFontAddFile(NULL, (const FcChar8 *)font_path)) return false;
+    for (int i = 0; i < 2; i++) {
+        if (!loaded[i][0]) {
+            snprintf(loaded[i], sizeof(loaded[i]), "%s", font_path);
+            break;
+        }
+    }
+    return true;
 }
 
 static void pixelate_rect(uint8_t *dst, int stride, int w, int h, double x1, double y1, double x2, double y2, int block) {
@@ -2812,7 +2817,7 @@ static void pixelate_rect(uint8_t *dst, int stride, int w, int h, double x1, dou
     }
 }
 
-static bool render_markup_internal(const char *base_path, const char *out_path, const char *script_path, const char *font_path) {
+static bool render_markup_internal(const char *base_path, const char *out_path, const char *script_path, const char *font_path, const char *openmono_font_path) {
     int w = 0, h = 0;
     uint8_t *base = read_raw_rgba(base_path, &w, &h);
     if (!base) return false;
@@ -2853,6 +2858,7 @@ static bool render_markup_internal(const char *base_path, const char *out_path, 
     if (!script) script = strdup("");
     if (!script) { free(base); cairo_surface_destroy(surf); return false; }
     if (font_path && font_path[0]) load_app_font(font_path);
+    if (openmono_font_path && openmono_font_path[0]) load_app_font(openmono_font_path);
 
     cairo_t *cr = cairo_create(surf);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -2954,8 +2960,8 @@ static bool render_markup_internal(const char *base_path, const char *out_path, 
                 int fk = ffont ? atoi(ffont) : 0;
                 const char *family = "Blood Mono";
                 if (fk == 1) family = "sans-serif";
-                else if (fk == 2) family = "serif";
-                else if (fk == 3) family = "monospace";
+                else if (fk == 2) family = "monospace";
+                else if (fk == 3) family = "OpenMono";
                 size_t hexlen = strlen(fhex);
                 if (hexlen % 2u != 0u) hexlen--;
                 char *text = (char *)malloc(hexlen / 2u + 1u);
@@ -3558,13 +3564,15 @@ void bloodshot_host_open_folder(const uint8_t *path, size_t len) {
 uint64_t bloodshot_host_render_markup(const uint8_t *base_raw, size_t base_len,
                                       const uint8_t *out_raw, size_t out_len,
                                       const uint8_t *script, size_t script_len,
-                                      const uint8_t *font_path, size_t font_len) {
+                                      const uint8_t *font_path, size_t font_len,
+                                      const uint8_t *openmono_font_path, size_t openmono_font_len) {
     char *bp = slice_dup(base_raw, base_len);
     char *op = slice_dup(out_raw, out_len);
     char *sp = slice_dup(script, script_len);
     char *fp = slice_dup(font_path, font_len);
+    char *ofp = slice_dup(openmono_font_path, openmono_font_len);
     uint64_t ok = 0u;
-    if (bp && op && sp && fp) ok = render_markup_internal(bp, op, sp, fp) ? 1u : 0u;
-    free(bp); free(op); free(sp); free(fp);
+    if (bp && op && sp && fp && ofp) ok = render_markup_internal(bp, op, sp, fp, ofp) ? 1u : 0u;
+    free(bp); free(op); free(sp); free(fp); free(ofp);
     return ok;
 }
