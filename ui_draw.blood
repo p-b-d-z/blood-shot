@@ -146,11 +146,7 @@ fn action_button_sized(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, label: st
     }
 }
 
-fn action_icon_button(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, icon: ui.ImageId, disabled: bool, move msg: bloodshot.ui_app.Msg) {
-    action_icon_button_sized(mut v, key, icon, disabled, 0.0, move msg)
-}
-
-fn action_icon_button_sized(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, icon: ui.ImageId, disabled: bool, size: f32, move msg: bloodshot.ui_app.Msg) {
+fn action_icon_button(mut v: ui.View<bloodshot.ui_app.Msg>, key: str, icon: ui.ImageId, disabled: bool, move msg: bloodshot.ui_app.Msg, size: f32 = 0.0) {
     let st = v.style(ui.Style {
         bg: .Some(c_surface2())
         hover_bg: .Some(c_surface3())
@@ -606,36 +602,40 @@ fn paint_outline(op: bloodshot.markup.Op, scale: f32, mut c: ui.canvas.Ctx) {
     }
 }
 
+struct RedactLayout {
+    img_w: u64 = 0
+    img_h: u64 = 0
+    block: u64 = 0
+    x0: u64 = 0
+    y0: u64 = 0
+    x1: u64 = 0
+    y1: u64 = 0
+    cols: u64 = 0
+    scale: f32 = 0.0
+}
+
 fn paint_redact_chunk(
     base_px: [u8],
-    img_w: u64,
-    img_h: u64,
-    block: u64,
-    x0: u64,
-    y0: u64,
-    x1: u64,
-    y1: u64,
-    cols: u64,
+    layout: RedactLayout,
     start: u64,
     count: u64,
-    scale: f32,
     mut c: ui.canvas.Ctx,
 ) {
     let k = start
     let end = start + count
     while (k < end) {
-        let col = k % cols
-        let row = k / cols
-        let cx0 = x0 + col * block
-        let cy0 = y0 + row * block
-        let cx1 = if (cx0 + block < x1) { cx0 + block } else { x1 }
-        let cy1 = if (cy0 + block < y1) { cy0 + block } else { y1 }
-        let px = bloodshot.markup.average_rgba(base_px, img_w, img_h, cx0, cy0, cx1, cy1)
+        let col = k % layout.cols
+        let row = k / layout.cols
+        let cx0 = layout.x0 + col * layout.block
+        let cy0 = layout.y0 + row * layout.block
+        let cx1 = if (cx0 + layout.block < layout.x1) { cx0 + layout.block } else { layout.x1 }
+        let cy1 = if (cy0 + layout.block < layout.y1) { cy0 + layout.block } else { layout.y1 }
+        let px = bloodshot.markup.average_rgba(base_px, layout.img_w, layout.img_h, cx0, cy0, cx1, cy1)
         let ink = ui_ink(px)
-        let ax = cx0.to_f32() * scale
-        let ay = cy0.to_f32() * scale
-        let bx = cx1.to_f32() * scale
-        let by = cy1.to_f32() * scale
+        let ax = cx0.to_f32() * layout.scale
+        let ay = cy0.to_f32() * layout.scale
+        let bx = cx1.to_f32() * layout.scale
+        let by = cy1.to_f32() * layout.scale
         let p00 = ui.canvas.Pt.new(ax, ay)
         let p10 = ui.canvas.Pt.new(bx, ay)
         let p11 = ui.canvas.Pt.new(bx, by)
@@ -686,6 +686,7 @@ fn draw_redact(
         }
         return
     }
+    let layout = RedactLayout { img_w, img_h, block, x0, y0, x1, y1, cols, scale }
     let per: u64 = 64u64
     let chunks = (total + per - 1u64) / per
     let ch = 0u64
@@ -693,7 +694,7 @@ fn draw_redact(
         let start = ch * per
         let count = if (start + per > total) { total - start } else { per }
         v.canvas("${key}-r$ch", ui.Size { w: dw, h: dh }) { mut c, _ =>
-            paint_redact_chunk(base_px, img_w, img_h, block, x0, y0, x1, y1, cols, start, count, scale, mut c)
+            paint_redact_chunk(base_px, layout, start, count, mut c)
         }
         ch += 1u64
     }
@@ -958,8 +959,8 @@ fn qr_link_row(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, 
         }
         v.text_box("${key}-url", bloodshot.util.tail_path(href, 84u64), .Fill, .Hug, v.style(ui.Style { color: .Some(c_muted()), font: fpt(10.6) }))
     }
-    action_icon_button_sized(mut v, "${key}-open", app.icons.external, false, 44.0, bloodshot.ui_app.Msg.QrOpenLink(ix))
-    action_icon_button_sized(mut v, "${key}-copy", if copied { app.icons.clipboard_check } else { app.icons.clipboard }, false, 44.0, bloodshot.ui_app.Msg.QrCopy(ix))
+    action_icon_button(mut v, "${key}-open", app.icons.external, false, bloodshot.ui_app.Msg.QrOpenLink(ix), 44.0)
+    action_icon_button(mut v, "${key}-copy", if copied { app.icons.clipboard_check } else { app.icons.clipboard }, false, bloodshot.ui_app.Msg.QrCopy(ix), 44.0)
 }
 
 fn qr_text_row(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, key: str, ix: u64) {
@@ -971,7 +972,7 @@ fn qr_text_row(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, 
         v.text_box("${key}-preview", preview, .Fill, .Hug, v.style(ui.Style { color: .Some(c_text()), font: fpt(13.0) }))
     }
     action_button(mut v, "${key}-details", "Details", app.icons.info, 1u64, false, bloodshot.ui_app.Msg.QrOpenDetails(ix))
-    action_icon_button_sized(mut v, "${key}-copy", if copied { app.icons.clipboard_check } else { app.icons.clipboard }, false, 44.0, bloodshot.ui_app.Msg.QrCopy(ix))
+    action_icon_button(mut v, "${key}-copy", if copied { app.icons.clipboard_check } else { app.icons.clipboard }, false, bloodshot.ui_app.Msg.QrCopy(ix), 44.0)
 }
 
 fn qr_wifi_row(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, key: str, ix: u64) {
@@ -990,7 +991,7 @@ fn qr_wifi_row(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>, 
     let save_label = if saved { "Saved" } else { "Save profile" }
     let save_icon = if saved { app.icons.check } else { app.icons.wifi }
     action_button(mut v, "${key}-save", save_label, save_icon, 0u64, saved, bloodshot.ui_app.Msg.QrSaveWifi(ix))
-    action_icon_button_sized(mut v, "${key}-copy", if copied { app.icons.clipboard_check } else { app.icons.clipboard }, false, 44.0, bloodshot.ui_app.Msg.QrCopy(ix))
+    action_icon_button(mut v, "${key}-copy", if copied { app.icons.clipboard_check } else { app.icons.clipboard }, false, bloodshot.ui_app.Msg.QrCopy(ix), 44.0)
 }
 
 fn draw_qr_panel(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>) {
@@ -1749,7 +1750,7 @@ fn draw_settings(app: bloodshot.ui_app.App, mut v: ui.View<bloodshot.ui_app.Msg>
             bloodshot.ui_draw.capture_card(app, mut v)
             bloodshot.ui_draw.saving_card(app, mut v)
             bloodshot.ui_draw.startup_card(app, mut v)
-            v.text("foot", "BloodShot ${bloodshot.util.APP_VERSION} · native Linux app built with Blood 0.0.28, the Blood UI toolkit, Blood Icons and Blood Mono.", v.style(ui.Style { color: .Some(c_faint()), font: fpt(10.2) }))
+            v.text("foot", "BloodShot ${bloodshot.util.APP_VERSION} · native Linux app built with Blood 0.0.30, the Blood UI toolkit, Blood Icons and Blood Mono.", v.style(ui.Style { color: .Some(c_faint()), font: fpt(10.2) }))
         }
     }
 }

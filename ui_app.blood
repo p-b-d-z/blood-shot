@@ -302,7 +302,9 @@ pub fn format_from_path(path: str) -> bloodshot.model.ImageFormat {
     bloodshot.model.ImageFormat.Png
 }
 
-fn ensure_bundled_font(dir: str, env_name: str, file_name: str) -> str needs { std.sys.Fs, std.sys.Env } {
+/// Finds a bundled font asset through `env_name`, `<data_dir>/assets/<file_name>`, or by
+/// copying `assets/<file_name>` from the working directory. Defaults to Blood Mono.
+pub fn ensure_bundled_font(dir: str, env_name: str = "BLOODSHOT_FONT", file_name: str = "BloodMono.ttf") -> str needs { std.sys.Fs, std.sys.Env } {
     if (std.sys.Env.var(env_name) is .Some(p)) {
         if (!p.trim().is_empty()) {
             return p.trim().clone()
@@ -325,18 +327,6 @@ fn ensure_bundled_font(dir: str, env_name: str, file_name: str) -> str needs { s
     ""
 }
 
-/// Finds Blood Mono: `$BLOODSHOT_FONT`, `<data_dir>/assets/BloodMono.ttf`, or copies the
-/// bundled `assets/BloodMono.ttf` relative to the working directory.
-pub fn ensure_font(dir: str) -> str needs { std.sys.Fs, std.sys.Env } {
-    bloodshot.ui_app.ensure_bundled_font(dir, "BLOODSHOT_FONT", "BloodMono.ttf")
-}
-
-/// Finds OpenMono: `$BLOODSHOT_OPENMONO_FONT`, `<data_dir>/assets/OpenMono-Regular.ttf`,
-/// or copies the bundled `assets/OpenMono-Regular.ttf` relative to the working directory.
-pub fn ensure_openmono_font(dir: str) -> str needs { std.sys.Fs, std.sys.Env } {
-    bloodshot.ui_app.ensure_bundled_font(dir, "BLOODSHOT_OPENMONO_FONT", "OpenMono-Regular.ttf")
-}
-
 pub fn init_app() -> App needs { std.sys.Env, std.sys.Fs, bloodshot.Host } {
     let cdir = bloodshot.util.config_dir()
     let ddir = bloodshot.util.data_dir()
@@ -345,8 +335,8 @@ pub fn init_app() -> App needs { std.sys.Env, std.sys.Fs, bloodshot.Host } {
     let _ = try { std.sys.Fs.make_dir_all(rdir)?; true } catch { std.sys.IoError { .. } => false }
     let loaded = bloodshot.config.try_load(cdir)
     let cfg = loaded ?? bloodshot.model.Config {}
-    let font = bloodshot.ui_app.ensure_font(ddir)
-    let openmono_font = bloodshot.ui_app.ensure_openmono_font(ddir)
+    let font = bloodshot.ui_app.ensure_bundled_font(ddir)
+    let openmono_font = bloodshot.ui_app.ensure_bundled_font(ddir, "BLOODSHOT_OPENMONO_FONT", "OpenMono-Regular.ttf")
     let auto = bloodshot.Host.autostart_enabled() == 1u64
     let resolved = bloodshot.util.resolve_save_dir(cfg.save_dir)
     let stroke_color = bloodshot.markup.parse_hex(cfg.stroke_color) ?? bloodshot.markup.palette_color(0u64)

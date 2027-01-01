@@ -1,8 +1,13 @@
 #!/bin/sh
 # Clang wrapper for Blood native builds on this machine.
-# Blood clears CPATH/C_INCLUDE_PATH, so pkg/ui and the app's host layer need the
-# local sysroot and wgpu-native paths passed explicitly.
+# Blood clears CPATH/C_INCLUDE_PATH, so local native sources and the final link
+# need the local sysroot and wgpu-native paths passed explicitly. Blood's
+# package sandbox rejects headers outside an external package's root, so when
+# compiling external packages (such as pkg/ui from the package cache) expose
+# only system headers and let optional desktop features fall back if /usr lacks
+# them.
 set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 SYSROOT=/tmp/opencode/sysroot
 WGPU_HOME="$HOME/.local/opt/wgpu-29"
 if [ -x "$SYSROOT/usr/lib/llvm-21/bin/clang-21" ]; then
@@ -10,14 +15,42 @@ if [ -x "$SYSROOT/usr/lib/llvm-21/bin/clang-21" ]; then
     export LD_LIBRARY_PATH="$WGPU_HOME/lib:$SYSROOT/usr/lib/llvm-21/lib:$SYSROOT/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
     INC="-I/tmp/opencode/include -I/tmp/opencode/include/freetype2 -I/tmp/opencode/include/harfbuzz -I/tmp/opencode/include/fribidi -resource-dir /tmp/opencode/lib/clang/21"
     LINK="-L$WGPU_HOME/lib -L$SYSROOT/usr/lib/x86_64-linux-gnu -Wl,-rpath,$WGPU_HOME/lib -Wl,-rpath,$SYSROOT/usr/lib/x86_64-linux-gnu -Wl,--disable-new-dtags"
+    gcc_inc=$(gcc -print-file-name=include 2>/dev/null || true)
+    SYS_INC="-nostdinc -isystem /usr/include -isystem /usr/include/x86_64-linux-gnu"
+    if [ -n "$gcc_inc" ] && [ -d "$gcc_inc" ]; then
+        SYS_INC="$SYS_INC -isystem $gcc_inc"
+    fi
+    for dir in /usr/local/include /usr/include/freetype2 /usr/include/harfbuzz \
+        /usr/include/fribidi /usr/include/dbus-1.0 \
+        /usr/lib/x86_64-linux-gnu/dbus-1.0/include /usr/include/glib-2.0 \
+        /usr/lib/x86_64-linux-gnu/glib-2.0/include /usr/include/cairo; do
+        if [ -d "$dir" ]; then
+            SYS_INC="$SYS_INC -isystem $dir"
+        fi
+    done
 else
     CLANG="${BLOOD_CC_REAL:-clang}"
     INC=""
     LINK=""
+    SYS_INC=""
 fi
 case " $* " in
   *" -c "*|*" -E "*|*" -S "*|*" -print-"*|*" -M"*|*" -MM"*)
-    exec "$CLANG" $INC "$@"
+    src=""
+    for arg in "$@"; do
+        case "$arg" in
+            *.c|*.m) src="$arg" ;;
+        esac
+    done
+    case "$src" in
+        /*) ;;
+        *) src="$PWD/$src" ;;
+    esac
+    case "$src" in
+        "$ROOT"/*) inc="$INC" ;;
+        *) inc="$SYS_INC" ;;
+    esac
+    exec "$CLANG" $inc "$@"
     ;;
   *)
     exec "$CLANG" $INC "$@" $LINK

@@ -51,7 +51,7 @@ test "palette is eight distinct colors" {
     assert p.len() == 8u64
     assert bloodshot.markup.palette_color(0u64).r == 229u8
     assert bloodshot.markup.palette_color(99u64) == p[0u64]
-    assert p[0u64] != p[1u64]
+    std.test.assert_ne("palette colors differ", p[0u64], p[1u64])
     assert p[7u64] == bloodshot.markup.Rgba.srgb(57u8, 208u8, 216u8)
     assert bloodshot.markup.CUSTOM_COLOR_IX == bloodshot.markup.COLOR_COUNT
 }
@@ -81,9 +81,9 @@ test "hsv wheel converts to sRGB and back" {
     assert white.h == 0.0 && white.s == 0.0 && white.v == 1.0
     let picked = bloodshot.markup.hsv_color(205.0, 0.65, 0.8)
     let back = bloodshot.markup.rgba_hsv(picked)
-    assert std.f32.abs(back.h - 205.0) < 1.0
-    assert std.f32.abs(back.s - 0.65) < 0.02
-    assert std.f32.abs(back.v - 0.8) < 0.02
+    std.test.assert_close("hue round-trip", back.h.to_f64(), 205.0, 1.0)
+    std.test.assert_close("saturation round-trip", back.s.to_f64(), 0.65, 0.02)
+    std.test.assert_close("value round-trip", back.v.to_f64(), 0.8, 0.02)
     assert bloodshot.markup.hsv_color(back.h, back.s, back.v) == picked
 }
 
@@ -123,6 +123,7 @@ test "encode script emits stroke lines and hex text" {
     let s = bloodshot.markup.encode_script(ops)
     let lines = s.split("\n")
     assert lines.len() >= 4u64
+    std.test.assert_contains("encoded line stroke", s, "STROKE|255|0|128|255|5|1|1|3|10|20")
     assert lines[0u64] == "STROKE|255|0|128|255|5|1|1|3|10|20"
     assert lines[1u64] == "STROKE|0|255|0|255|3|0|0|0|4|4|9|9"
     assert lines[2u64] == "TEXT|7|8|32|255|255|255|255|1|486921"

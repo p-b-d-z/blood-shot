@@ -5,4 +5,13 @@
 *.d
 *.exe
 *.pdb
+/bloodshot
 /dist/
+
+# scratch/test files that Blood package discovery would compile
+*_tmp.blood
+*.tmp.blood
+*.orig.blood
+*.bak.blood
+*_scratch.blood
+*.tmp

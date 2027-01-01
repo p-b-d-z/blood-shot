@@ -60,7 +60,7 @@ pub fn sanitize(cfg0: bloodshot.model.Config) -> bloodshot.model.Config {
         redact_block: redact_block
     }
     if (cfg.hotkey.is_empty()) {
-        cfg.hotkey = bloodshot.util.DEFAULT_HOTKEY.clone()
+        cfg.hotkey = bloodshot.model.Config {}.hotkey.clone()
     }
     cfg
 }

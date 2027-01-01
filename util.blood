@@ -3,7 +3,6 @@ namespace bloodshot.util
 
 pub const APP_NAME: str = "bloodshot"
 pub const APP_VERSION: str = "0.1.0"
-pub const DEFAULT_HOTKEY: str = "Ctrl+Alt+S"
 
 pub fn home_dir() -> str needs { std.sys.Env } {
     std.sys.Env.var("HOME") ?? "/"

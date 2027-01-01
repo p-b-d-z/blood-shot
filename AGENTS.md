@@ -1,6 +1,7 @@
 This is a Blood package (`package.blood` + `.blood` files).
 Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
-Run `scripts/build.sh` (or `BLOOD_CC=scripts/blood-clang scripts/blood.sh check && ... test`) after edits.
+Run `scripts/build.sh` (or `./scripts/blood.sh check && ./scripts/blood.sh test`) after edits. `scripts/blood.sh` resolves Blood and Clang from `BLOOD`, `BLOOD_CC`, `PATH`, repo-local `scripts/blood-clang`, and standard user-local installs.
 The native Linux host layer lives in `host/shot_host.c`; keep app-specific desktop glue there rather than changing `pkg/ui`.
 Screenshots in `screenshots/` were captured from the native app running under Xephyr.
-Use `npm run blood:lint` for the dead-code and anti-slop gate (`tools/blood-lint/` + `blood-lint.json`), and `./scripts/verify.sh` or `npm run check` for full verification.
+Use `npm run blood:lint` for the blocking correctness, dead-code and anti-slop gate with advisory summary (`tools/blood-lint/` + `policy.json` + `debt.json`), `npm run blood:lint:debt` for the debt baseline ratchet, and `./scripts/verify.sh` or `npm run check` for full verification. `blood-lint.json` is generated minimal config with `allow: []`; justify advisory rules and waivers in `tools/blood-lint/policy.json` (reason, owner, priority, fix, review trigger), review them on every Blood upgrade and by the review date, and see `tools/blood-lint/README.md` and `docs/LINT_DEBT.md`.
+Blood versions: `workspace.blood` `toolchain:` is canonical. `scripts/blood-version.sh show|check|sync` lists, verifies and updates the manifest, `package.lock` refs, docs, footer and lint README; `sync` refreshes `package.lock` through official `blood pkg update` and never invents hashes. Next upgrade: `scripts/blood-version.sh set X.Y.Z`, `scripts/blood-version.sh sync`, review the diff, run `scripts/blood-version.sh check` and `./scripts/verify.sh`.

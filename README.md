@@ -3,7 +3,7 @@
 [![Written in Blood](https://shieldcn.dev/badge/written%20in-Blood-DC1F3A.svg?logo=blood&logoColor=fff&variant=branded)](https://blood-lang.org)
 
 A tray-resident Linux screenshot tool with a built-in markup viewer, written in
-[Blood](https://github.com/anomalyco/blood) 0.0.28. BloodShot takes the pain out of
+[Blood](https://github.com/anomalyco/blood) 0.0.30. BloodShot takes the pain out of
 desktop screenshots: one configurable global hotkey, selection memory, automatic
 saving before the viewer opens, and fast markup with lines, arrows, shapes,
 highlighter, text, and pixelating redaction - themed in Blood's dark palette with
@@ -97,7 +97,7 @@ The flattened image saved by the markup engine:
 
 Requirements (Linux x86-64 tested):
 
-- Blood 0.0.28 (the version pinned by `package.lock` and tested by the lint and
+- Blood 0.0.30 (the version pinned by `package.lock` and tested by the lint and
   verification scripts) and a `blood` command on `PATH` or `BLOOD`:
   `curl -fsSL https://blood-lang.org/install.sh | sh` then
   `export PATH="$HOME/.blood/bin:$PATH"`
@@ -156,29 +156,45 @@ chmod +x "$HOME/.local/bin/wgpu-cc"
 export BLOOD_CC="$HOME/.local/bin/wgpu-cc"
 ```
 
+`scripts/blood.sh` resolves Blood from `$BLOOD`, `PATH`, `~/.blood/bin/blood`, then
+`~/.blood/default/blood` (a symlink to the active toolchain), and resolves Clang from
+`$BLOOD_CC`, `scripts/blood-clang`, `clang` on `PATH`, then `~/.local/llvm-18`.
 `scripts/blood-clang` is this workspace's local build wrapper: when the prepared
 Clang/sysroot at `/tmp/opencode/sysroot` exists it uses that toolchain plus
-`~/.local/opt/wgpu-29`; otherwise it falls back to `clang` from `PATH` (so on a
-normal machine install `wgpu-native` in `/usr/local` or set `BLOOD_CC` to a
-wrapper like the one above). Set `BLOOD_CC` to override the choice explicitly.
+`~/.local/opt/wgpu-29` for local native sources and linking; external packages are
+compiled against system headers so Blood's package sandbox accepts them. Otherwise
+it falls back to `clang` from `PATH` (so on a normal machine install `wgpu-native`
+in `/usr/local` or set `BLOOD_CC` to a wrapper like the one above). Set `BLOOD_CC`
+to override the choice explicitly.
 
 Checks, tests and lint:
 
 ```sh
-./scripts/verify.sh             # anti-slop lint + lint-rule tests + check + test + build
-npm run blood:lint              # blood lint --dead for bloodshot + repository anti-slop rules
+./scripts/blood-version.sh check  # verify Blood version references match workspace.blood
+./scripts/blood-version.sh sync   # update references after bumping workspace.blood toolchain
+./scripts/verify.sh             # version check + anti-slop lint + lint-rule/version tests + check + test + build
+npm run blood:lint              # blocking correctness/dead-code/anti-slop gate + advisory summary
+npm run blood:lint:debt         # debt report; fails if counts grow beyond tools/blood-lint/debt.json
+npm run blood:lint:update-debt  # refresh debt.json after a reviewed cleanup
 npm run lint                    # alias for blood:lint
-npm run test:lint-rules         # linter unit tests
+npm run test:lint-rules         # anti-slop linter unit tests
+npm run test:lint-policy        # lint policy, waiver and debt baseline tests
 npm run blood:check             # bash scripts/blood.sh check
 npm run blood:test              # bash scripts/blood.sh test
-npm run check                   # lint + lint-rule tests + check + test + build
+npm run check                   # lint + debt ratchet + lint tests + version + check + test + build
 ```
 
-`blood-lint.json` enables the built-in Blood lexicon rules. `tools/blood-lint/` runs
+`blood-lint.json` is generated minimal config from `tools/blood-lint/policy.json`: it enables
+the built-in Blood lexicon rules and keeps `allow` empty. `tools/blood-lint/` runs
 `blood lint --dead --json bloodshot` and source-level anti-slop checks over owned files
 (no typographic dashes, vague `shape`/`slop` symbols, debug printing in product code, or
-unexplained `@overflow(wrap)`). Build outputs under `dist/`, local caches, and
-dependencies are excluded from the source rules.
+unexplained `@overflow(wrap)`). Blocking correctness, dead code, custom anti-slop rules and
+non-advisory built-in rules fail the gate; style/API-shape rules listed in `policy.json` report
+in the advisory lane with counts and debt deltas without failing by default. There are no active
+waivers today. Review `policy.json` advisory entries and the review date on every Blood toolchain
+upgrade, do not add flat `allow` entries, and see [`tools/blood-lint/README.md`](tools/blood-lint/README.md)
+and [`docs/LINT_DEBT.md`](docs/LINT_DEBT.md) for the policy model and scheduled debt pass.
+Build outputs under `dist/`, local caches, and dependencies are excluded from the source rules.
 
 ## Usage
 
@@ -292,9 +308,11 @@ scratch), `BLOODSHOT_FONT` (Blood Mono TTF path), `BLOODSHOT_OPENMONO_FONT`
   (Otsu binarization, finder-pattern clustering, perspective sampling, format/mask
   decoding, Reed-Solomon error correction, and numeric/alphanumeric/byte segment
   parsing).
-- **Lint and verification** (`blood-lint.json`, `tools/blood-lint/`, `tests/anti-slop.test.mjs`,
-  `scripts/verify.sh`, `package.json`): Blood dead-code/lexicon lint plus repository anti-slop
-  rules and their tests, wired into `npm run check` and `./scripts/verify.sh`.
+- **Lint and verification** (`blood-lint.json`, `tools/blood-lint/{cli.mjs,engine.mjs,rules.mjs,policy.json,debt.json,README.md}`,
+  `docs/LINT_DEBT.md`, `tests/anti-slop.test.mjs`, `tests/lint-policy.test.mjs`, `scripts/verify.sh`,
+  `package.json`): Blood dead-code/lexicon lint split into blocking correctness and advisory lanes
+  with justified policy metadata, debt baseline ratchet, anti-slop rules and tests, wired into
+  `npm run check` and `./scripts/verify.sh`.
 - **Linux host layer** (`host/shot_host.c`, linked as the app's own FFI):
   - StatusNotifierItem + dbusmenu tray service (pixel icons generated from
     `assets/bloodshot.svg` by `tools/gen_icons.py` into `host/shot_host_icon.h`)

@@ -693,15 +693,7 @@ fn find_candidates(clusters: Vec<Finder>) -> Vec<Candidate> {
             }
         }
     }
-    out.sort_by(|a: Candidate, b: Candidate| -> std.Ordering {
-        if (a.score < b.score) {
-            .Less
-        } else if (a.score > b.score) {
-            .Greater
-        } else {
-            .Equal
-        }
-    })
+    out = out.sorted_by_key { c => c.score }
     out
 }
 

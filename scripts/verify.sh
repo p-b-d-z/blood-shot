@@ -12,8 +12,12 @@ if ! node --version >/dev/null 2>&1; then
     echo "error: node is required for the anti-slop lint gate" >&2
     exit 1
 fi
+"$root/scripts/blood-version.sh" check
 node tools/blood-lint/cli.mjs
+node tools/blood-lint/cli.mjs --debt
 node --test tests/anti-slop.test.mjs
+node --test tests/lint-policy.test.mjs
+node --test tests/blood-version.test.mjs
 "$root/scripts/blood.sh" check
 "$root/scripts/blood.sh" test
 mkdir -p dist

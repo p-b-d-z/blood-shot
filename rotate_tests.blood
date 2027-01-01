@@ -103,7 +103,7 @@ test "markup coordinates follow clockwise rotation" {
     assert ops[1u64].x1 == 80.0 && ops[1u64].y1 == 10.0
     assert ops[1u64].x2 == 60.0 && ops[1u64].y2 == 30.0
     // Label box is 24.8 x 25; its top-left moves to the rotated box's top-left.
-    assert std.f32.abs(ops[2u64].x1 - 55.0) < 0.01
+    std.test.assert_close("clockwise label x", ops[2u64].x1.to_f64(), 55.0, 0.01)
     assert ops[2u64].y1 == 10.0
     assert ops[2u64].x1 >= 0.0 && ops[2u64].x1 <= 100.0
     assert ops[2u64].y1 >= 0.0 && ops[2u64].y1 <= 200.0
@@ -120,8 +120,8 @@ test "markup coordinates follow counter-clockwise and half turns" {
     let label = bloodshot.markup.Op { kind: .Text, x1: 10.0, y1: 20.0, size: 20.0, text: "AB" }
     half.push(label)
     bloodshot.rotate.rotate_ops(mut half, 200u64, 100u64, .Half)
-    assert std.f32.abs(half[0u64].x1 - 165.2) < 0.01
-    assert std.f32.abs(half[0u64].y1 - 55.0) < 0.01
+    std.test.assert_close("half-turn label x", half[0u64].x1.to_f64(), 165.2, 0.01)
+    std.test.assert_close("half-turn label y", half[0u64].y1.to_f64(), 55.0, 0.01)
     assert half[0u64].x1 >= 0.0 && half[0u64].x1 <= 175.2
     assert half[0u64].y1 >= 0.0 && half[0u64].y1 <= 75.0
 }

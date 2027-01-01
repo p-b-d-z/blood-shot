@@ -13,7 +13,7 @@ pub fn main() -> u8 {
         let capture_mode: i64 = -1i64
         let tray_only = false
         let explicit_action = false
-        let action = "show".clone()
+        let action = "show"
         let i = 0u64
         while (i < args.len()) {
             let a = args[i]
@@ -23,26 +23,26 @@ pub fn main() -> u8 {
             } else if (a == "--settings") {
                 start_settings = true
                 explicit_action = true
-                action = "settings".clone()
+                action = "settings"
             } else if (a == "--show") {
                 start_hidden = false
                 explicit_action = true
-                action = "show".clone()
+                action = "show"
             } else if (a == "--capture") {
                 start_hidden = true
                 capture_mode = bloodshot.MODE_REGION.to_i64()
                 explicit_action = true
-                action = "capture".clone()
+                action = "capture"
             } else if (a == "--full") {
                 start_hidden = true
                 capture_mode = bloodshot.MODE_FULL.to_i64()
                 explicit_action = true
-                action = "full".clone()
+                action = "full"
             } else if (a == "--repeat") {
                 start_hidden = true
                 capture_mode = bloodshot.MODE_REPEAT.to_i64()
                 explicit_action = true
-                action = "repeat".clone()
+                action = "repeat"
             } else if (a == "--version") {
                 let _ = write_line("BloodShot ${bloodshot.util.APP_VERSION}\n")
                 return 0u8
@@ -53,7 +53,7 @@ pub fn main() -> u8 {
             i += 1u64
         }
         if (tray_only && !explicit_action) {
-            action = "noop".clone()
+            action = "noop"
         }
         // Single instance: lock the runtime directory; a second launch forwards its
         // action (--show, --settings, --capture, ...) to the running instance and exits.

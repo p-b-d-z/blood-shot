@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "generated_for_version": "0.0.30",
+  "generated_at": "2027-01-01",
+  "totals": {
+    "blocking": 0,
+    "waived": 0,
+    "advisory": 0,
+    "total": 0
+  },
+  "rules": {}
+}

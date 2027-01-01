@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "canonical": "workspace.blood",
+  "manifests": ["workspace.blood"],
+  "locks": [{ "path": "package.lock", "dir": "." }],
+  "checksums": "scripts/blood-checksums.txt",
+  "docker": [],
+  "rules": [
+    {
+      "file": "README.md",
+      "template": "[Blood](https://github.com/anomalyco/blood) {version}.",
+      "reason": "README intro"
+    },
+    {
+      "file": "README.md",
+      "template": "- Blood {version} (the version pinned by `package.lock` and tested by the lint and",
+      "reason": "README build requirement"
+    },
+    {
+      "file": "scripts/build.sh",
+      "template": "# Needs Blood {version}+ on PATH",
+      "reason": "build prerequisite comment"
+    },
+    {
+      "file": "ui_draw.blood",
+      "template": "native Linux app built with Blood {version}, the Blood UI toolkit, Blood Icons and Blood Mono.",
+      "reason": "Settings footer"
+    },
+    {
+      "file": "tools/blood-lint/README.md",
+      "template": "Blood {version} emits lint JSON schema version 1",
+      "reason": "lint wrapper README"
+    }
+  ],
+  "historical": []
+}

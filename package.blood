@@ -7,13 +7,16 @@ Package {
     test_caps: [.Clock, .Env, .Fs]
     ffi: .Some { value: Ffi {
         symbols: ["bloodshot_*"]
-        linux: Link {
-            c_sources: ["host/shot_host.c"]
-            include_dirs: ["host"]
-            c_flags: ["-std=c23"]
-            libs: ["xcb", "xcb-randr", "dbus-1", "cairo", "fontconfig", "pthread"]
-            ld_flags: ["-pthread"]
-        }
+        links: [
+            Link {
+                target: "linux"
+                c_sources: ["host/shot_host.c"]
+                include_dirs: ["host"]
+                c_flags: ["-std=c23"]
+                libs: ["xcb", "xcb-randr", "dbus-1", "cairo", "fontconfig", "pthread"]
+                ld_flags: ["-pthread"]
+            }
+        ]
     } }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
